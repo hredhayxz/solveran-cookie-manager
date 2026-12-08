@@ -72,12 +72,30 @@ function renderRow(
       ...(expanded ? { 'aria-controls': panelId } : {}),
     },
     children: [
-      el('span', { class: 'scm-row-main', children: [
-        el('span', { class: 'scm-row-name', children: [cookie.name === '' ? '(unnamed)' : cookie.name] }),
-        el('span', { class: 'scm-row-value', children: [cookie.value === '' ? '(empty)' : cookie.value] }),
-      ] }),
-      flagBadges(cookie),
-      el('span', { class: 'scm-chevron-wrap', children: [svgNode(CHEVRON_SVG)] }),
+      el('span', {
+        class: 'scm-row-top',
+        children: [
+          el('span', {
+            class: 'scm-row-main',
+            children: [
+              el('span', {
+                class: 'scm-row-name',
+                attrs: { title: cookie.name === '' ? '(unnamed)' : cookie.name },
+                children: [cookie.name === '' ? '(unnamed)' : cookie.name],
+              }),
+              el('span', {
+                class: 'scm-row-value',
+                children: [cookie.value === '' ? '(empty)' : cookie.value],
+              }),
+            ],
+          }),
+          el('span', { class: 'scm-chevron-wrap', children: [svgNode(CHEVRON_SVG)] }),
+        ],
+      }),
+      el('span', {
+        class: 'scm-row-footer',
+        children: [flagBadges(cookie), metaLine(cookie, siteDomain)],
+      }),
     ],
   });
   header.addEventListener('click', () => {
@@ -95,10 +113,6 @@ function renderRow(
   }
   body.append(bodyInner);
   row.append(body);
-
-  // metaLine intentionally lives under the main line for readability.
-  const meta = metaLine(cookie, siteDomain);
-  header.insertBefore(meta, header.lastElementChild);
 
   return row;
 }
