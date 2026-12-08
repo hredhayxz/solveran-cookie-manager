@@ -75,7 +75,7 @@ npm run icons        # regenerate brand icons
 
 ## Testing
 
-Run with `npm test` — **621 tests across 26 suites, all green** (also verified under `vitest --sequence.shuffle` for order independence). Suites:
+Run with `npm test` — **714 tests across 30 suites, all green** (also verified under `vitest --sequence.shuffle` for order independence). Suites:
 
 - `toolchain.test.ts` — manifest structure, permissions, CSP, icon pixel integrity (alpha/RGB decoded from the actual PNGs), zero-flash theme boot, design tokens
 - `build-config.test.ts` — multi-entry Vite configuration (node realm)
@@ -94,6 +94,10 @@ Run with `npm test` — **621 tests across 26 suites, all green** (also verified
 - `ui-list.test.ts` — row rendering, flag badges, accordion expansion, create-mode editor slot
 - `ui-editor.test.ts` — field binding, live engine validation, autofix chips, SameSite auto-secure, datetime round-trips, previews, save/delete/cancel callbacks
 - `ui-boot.test.ts` — full popup integration over the real skeleton: load, search, edit-save, clear-all + undo snackbar (incl. 5 s TTL expiry), restricted/empty states, theme switcher
+- `qa-ui-theme-a11y.test.ts` — theme edge cases (storage rejections, throwing localStorage, mode churn), DOM accessibility audit, and a WCAG contrast audit computing ratios for every text pair in both themes from the actual stylesheet tokens (4.5:1 floor)
+- `qa-ui-render-xss.test.ts` — hostile content rendering: script/img/textarea payloads stay inert text, 100 KB values, control characters, determinism of trusted-SVG rendering
+- `qa-ui-flow-crash.test.ts` — boot/save/delete/wipe API-failure paths, undo-slot races (no-op wipes keep the armed slot, expired windows, double clicks), draft preservation across re-renders
+- `qa-ui-spec-compliance.test.ts` — Material-3 spec pins: viewport/motion/focus tokens, WCAG pairs, keyboard focus restoration, draft retention, label content model, 12px mono typography
 - `importExport.detect.test.ts` — format auto-detection boundaries (JSON vs Netscape vs header vs unknown, corrupted JSON)
 - `importExport.json.test.ts` — EditThisCookie-compatible parsing: per-item errors, url/domain derivation, sameSite/expiry normalization, partial batches
 - `importExport.netscape.test.ts` — Netscape rows: `#HttpOnly_`, tab/space delimiters, column-count and field errors with line numbers
