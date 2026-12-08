@@ -10,7 +10,36 @@
     <script src="/themeBoot.js"></script>
   </head>
   <body>
-    <div id="app"></div>
+    <div id="app">
+      <header class="scm-header" aria-label="Solveran Cookie Manager">
+        <div class="scm-header-row">
+          <span id="brand-icon" class="scm-brand-icon"></span>
+          <h1 class="scm-title">Solveran Cookie Manager</h1>
+          <span class="scm-header-spacer"></span>
+          <div id="theme-switcher" class="scm-theme-switcher" role="group" aria-label="Theme"></div>
+        </div>
+        <div class="scm-header-row">
+          <span id="domain-chip" class="scm-domain-chip" hidden></span>
+          <span id="count-pill" class="scm-count-pill" aria-label="0 cookies">0</span>
+          <span class="scm-header-spacer"></span>
+          <input
+            id="search-input"
+            class="scm-search"
+            type="search"
+            placeholder="Search cookies…"
+            aria-label="Search cookies by name, value, or domain"
+            autocomplete="off"
+            spellcheck="false"
+          />
+        </div>
+      </header>
+      <main id="main-content" class="scm-main" aria-label="Cookie list">
+        <div id="empty-state" class="scm-empty" hidden></div>
+        <ul id="cookie-list" class="scm-list"></ul>
+      </main>
+      <footer id="actionbar" class="scm-actionbar" hidden></footer>
+      <div id="snackbar" class="scm-snackbar" role="status" aria-live="polite"></div>
+    </div>
     <script type="module" src="/src/popup/main.ts"></script>
   </body>
 </html>
