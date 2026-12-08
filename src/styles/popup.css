@@ -633,3 +633,169 @@
  * micro-gaps inside the theme switcher and the 1px hairline borders are
  * deliberate Chrome-style exceptions, not drift.
  */
+
+/* ------------------------------ domain lock ----------------------------- */
+
+.scm-lock-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 9999px;
+  background: transparent;
+  color: var(--scm-on-surface-variant);
+  cursor: pointer;
+}
+.scm-lock-btn:hover { background: var(--scm-surface-container-highest); }
+.scm-lock-btn-active {
+  background: var(--scm-warning-container);
+  color: var(--scm-warning);
+}
+.scm-chip-locked {
+  border: 1px solid var(--scm-warning);
+  color: var(--scm-warning);
+  background: var(--scm-warning-container);
+}
+
+/* -------------------------------- modals -------------------------------- */
+
+.scm-modal-scrim {
+  position: fixed;
+  inset: 0;
+  background: var(--scm-scrim);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  z-index: 20;
+}
+.scm-modal-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  max-width: 396px;
+  max-height: 500px;
+  background: var(--scm-surface);
+  border: 1px solid var(--scm-border);
+  border-radius: 16px;
+  padding: 16px;
+  box-shadow: var(--scm-elevation-2);
+}
+.scm-modal-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--scm-on-surface);
+}
+.scm-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+  min-height: 0;
+}
+.scm-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.scm-segmented {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.scm-segment-label,
+.scm-segment-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--scm-on-surface-variant);
+  background: var(--scm-surface-container);
+  border: 1px solid var(--scm-border);
+  border-radius: 9999px;
+  padding: 6px 12px;
+  cursor: pointer;
+}
+.scm-segment-btn:hover,
+.scm-segment-label:hover { background: var(--scm-surface-container-high); }
+.scm-segment-input { accent-color: var(--scm-primary); }
+.scm-segment-label:has(input:checked),
+.scm-segment-btn-active {
+  color: var(--scm-on-primary-container);
+  background: var(--scm-primary-container);
+  border-color: transparent;
+}
+.scm-segment-label:has(input:checked) input { accent-color: var(--scm-primary); }
+
+.scm-modal-preview {
+  width: 100%;
+  min-height: 160px;
+  max-height: 220px;
+  resize: vertical;
+  background: var(--scm-surface-container);
+  color: var(--scm-on-surface);
+  border: 1px solid var(--scm-border);
+  border-radius: 8px;
+  padding: 8px;
+  font-size: 12px;
+  white-space: pre;
+  overflow: auto;
+}
+.scm-modal-input {
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--scm-surface-container);
+  color: var(--scm-on-surface);
+  border: 1px solid var(--scm-border);
+  border-radius: 8px;
+  padding: 8px;
+  font-size: 12px;
+  resize: vertical;
+}
+.scm-file-input { font-size: 12px; color: var(--scm-on-surface); max-width: 100%; }
+
+.scm-policy-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.scm-policy-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--scm-on-surface);
+}
+.scm-policy-label .scm-field-hint { font-weight: 400; }
+.scm-radio-input { accent-color: var(--scm-primary); }
+
+.scm-import-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.scm-import-format-badge {
+  align-self: flex-start;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--scm-on-primary-container);
+  background: var(--scm-primary-container);
+  border-radius: 9999px;
+  padding: 2px 8px;
+}
+.scm-import-counts { font-size: 12px; color: var(--scm-on-surface); }
+.scm-import-error {
+  font-size: 11px;
+  color: var(--scm-danger);
+  background: var(--scm-danger-container);
+  border-radius: 8px;
+  padding: 6px 8px;
+}

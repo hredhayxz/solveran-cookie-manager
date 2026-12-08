@@ -11,7 +11,7 @@ A lightweight, ultra-fast, privacy-first **Manifest V3** browser extension for i
 - [x] Cookie engine: URL/domain resolution, `__Host-`/`__Secure-`/`SameSite` enforcement, undo snapshots
 - [x] Import/export parsers: JSON (EditThisCookie-compatible), Netscape, cookie-header; auto-detection
 - [x] Google-standard popup UI: 420px layout, light/dark/system themes, search, inline cookie editor
-- [ ] Import/export modals, domain lock, keyboard shortcuts, E2E regression suite
+- [x] Import/export modals, domain lock, keyboard shortcuts, E2E regression suite
 
 ## Architecture
 
@@ -27,13 +27,16 @@ A lightweight, ultra-fast, privacy-first **Manifest V3** browser extension for i
 │   │   ├── types.ts            # ScmCookie, TabContext, CookieDraft, ServiceResult
 │   │   ├── tabContext.ts       # URL/domain resolution + restricted-page classification
 │   │   ├── cookieService.ts    # List/validate/save/delete + UndoBuffer + value previews
-│   │   └── importExportService.ts  # JSON/Netscape/header parsers + exports + auto-detection
+│   │   ├── importExportService.ts  # JSON/Netscape/header parsers + exports + auto-detection
+│   │   └── lockService.ts      # Domain lock state (chrome.storage.local, graceful degradation)
 │   ├── popup/                  # Popup UI (420px Material Design 3; data never via innerHTML)
-│   │   ├── main.ts             # Boot: header, search, action bar, undo snackbar
+│   │   ├── main.ts             # Boot: header, search, action bar, undo snackbar, lock, modals
 │   │   ├── theme.ts            # 3-mode theme manager (system/light/dark, zero-flash)
 │   │   ├── store.ts            # Observable popup state + search filtering
 │   │   ├── list.ts             # Expandable cookie rows (accordion, flag badges)
 │   │   ├── editor.ts           # Inline editor card (validation, autofix chips, previews)
+│   │   ├── modals.ts           # Export/import dialogs (preview, copy, download, conflict policy)
+│   │   ├── shortcuts.ts        # Keyboard shortcuts (/ search, Esc layers, Enter submit)
 │   │   └── dom.ts              # DOM helpers + trusted static SVGs
 │   ├── styles/popup.css        # Design tokens (light/dark) + component styles
 ├── scripts/generate-icons.mjs  # Dependency-free PNG icon generator
@@ -66,16 +69,30 @@ npm run test:coverage
 npm run icons        # regenerate brand icons
 ```
 
-### Loading the extension (development)
+### Installing the extension
 
-1. Run `npm run build`.
-2. Open `chrome://extensions` (or `edge://extensions`, `brave://extensions`).
-3. Enable **Developer mode**.
-4. Click **Load unpacked** and select the `dist/` directory.
+Build first (`npm run build`), then load the unpacked `dist/` directory:
+
+**Chrome**
+1. Open `chrome://extensions`.
+2. Enable **Developer mode** (top-right toggle).
+3. Click **Load unpacked** and select the `dist/` directory.
+
+**Microsoft Edge**
+1. Open `edge://extensions`.
+2. Enable **Developer mode** (left sidebar toggle).
+3. Click **Load unpacked** and select the `dist/` directory.
+
+**Brave**
+1. Open `brave://extensions`.
+2. Enable **Developer mode** (top-right toggle).
+3. Click **Load unpacked** and select the `dist/` directory.
+
+For development iterations, run `npm run dev` (watch build) and click the reload icon on the extension card after changes.
 
 ## Testing
 
-Run with `npm test` — **714 tests across 30 suites, all green** (also verified under `vitest --sequence.shuffle` for order independence). Suites:
+Run with `npm test` — **858 tests across 37 suites, all green** (also verified under `vitest --sequence.shuffle` for order independence). Suites:
 
 - `toolchain.test.ts` — manifest structure, permissions, CSP, icon pixel integrity (alpha/RGB decoded from the actual PNGs), zero-flash theme boot, design tokens
 - `build-config.test.ts` — multi-entry Vite configuration (node realm)
@@ -108,6 +125,13 @@ Run with `npm test` — **714 tests across 30 suites, all green** (also verified
 - `qa-ie-netscape-header-attacks.test.ts` — Netscape/header adversarial: CRLF tricks, field-count attacks, numeric overflow, attribute binding, multi-line pastes
 - `qa-ie-reviewer-audit.test.ts` — reviewer audit: single ms-normalization contract, fractional-epoch export flooring, path-canonicalization guarantees
 - `qa-ie-roundtrip-crash.test.ts` — export/import corruption paths: domain-unassigned cookies, control characters, 1000-cookie batches, detection cliffs
+- `lock.test.ts` — domain lock service: toggle semantics, durable persistence, corrupt-storage normalization, graceful degradation on storage failures
+- `ui-modals.test.ts` — export dialog (format radios, live preview, clipboard copy, Blob download with sanitized filenames), import dialog (paste/file sources, detect & preview summary, duplicate detection across domain spellings, overwrite/skip policy, error list with +K toggle, executor failure recovery), dialog a11y (focus trap, Esc, backdrop, focus restore)
+- `shortcuts.test.ts` — `/` search focus guards, Esc layering (modals defer to their own handler), Enter/Cmd+Enter editor submission rules
+- `e2e.flow.test.ts` — full lifecycle regression: add → edit → export (all formats) → clear → undo → import → lock → refusals → unlock, plus restricted-page inertness and shortcut wiring over the real skeleton
+- `qa-lock-attacks.test.ts` — adversarial domain-lock suite: read/write storage fault injection, concurrent toggle serialization, IDN punycode/unicode parity, corrupt storage normalization, external lock-change chrome sync
+- `qa-modal-attacks.test.ts` — adversarial modal suite: hidden-pane focus-trap exclusion, stacked-modal Escape/Tab ordering, autofocus on open, UTF-8 byte counts, BOM-prefixed inputs, stale-plan invalidation, store-aware duplicate detection, 1000-item and 10 MB pastes
+- `qa-shortcut-e2e-attacks.test.ts` — adversarial shortcut & E2E suite: Enter on editor buttons, Clear-All Undo lock gate, TTL expiry under open modals, rapid layer alternation, restricted-page guards
 
 ### Cookie engine semantics
 
@@ -138,6 +162,21 @@ All three formats are parsed locally with format **auto-detection** (JSON that f
 - **Header** import/export trims value whitespace; a `;` inside a value splits pairs (the engine warns on such values at save time); `sameSite` is not representable (re-exports use `unspecified`). `=`-form attribute spellings (`Path=`, `Domain=`, …) bind to the **preceding** pair — a cookie literally named `domain` only parses as the first segment.
 - **Site-unassigned cookies** (header imports without a `Domain`, `domain: ''`) must get their domain assigned before export is useful: their rows re-import as per-item errors ("Domain is required."), never silent loss — and they sort last so they cannot poison format detection for the rest of a file.
 - **Error indices** in import batches are 0-based item indices; Netscape errors additionally carry the 1-based `line` number.
+
+### Domain lock
+
+The padlock button in the header protects the current site from accidental modification. Locked sites are stored in `chrome.storage.local` (`scm.domainLock`) as a list of bare hostnames; while a site is locked, **Clear All, cookie deletion, and cookie saves for that site are refused** with a precise snackbar message, and the domain chip shows a locked treatment. Locking a site collapses any open editor and the create drawer. The lock is exact-host (locking `example.com` does not protect `sub.example.com`), and all lock reads degrade gracefully to "unlocked" if storage fails — a broken storage API never produces an unhandled rejection.
+
+### Import / export UX
+
+- **Export modal** — JSON / Netscape / Header String radio group with a live read-only preview over the current site's cookies, one-click **Copy** (clipboard), and **Download** (`cookies-<site>.json` / `.txt` / `-headers.txt`).
+- **Import modal** — paste or file source (`application/json`, `text/plain`), a **Detect & preview** step that reports the detected format, ready/duplicate/error counts and the first five per-item errors (with a `+K more` toggle) *before* anything is applied, and an **Overwrite / Skip** conflict policy against the current jar. Header imports without a domain are assigned to the active site; cookies targeting locked domains are refused individually and reported as `blocked N by lock` in the summary snackbar (`Imported X, skipped Y, failed Z, blocked W by lock`).
+
+### Keyboard shortcuts
+
+- **`/`** — focus the search box (ignored while typing or in a modal).
+- **`Esc`** — close the topmost layer: modal → open editor panel → create drawer.
+- **`Enter`** — submit the open editor from a single-line field; **`Ctrl/Cmd+Enter`** — submit from anywhere in the form (plain Enter inside the value textarea inserts newlines).
 
 ## Privacy
 

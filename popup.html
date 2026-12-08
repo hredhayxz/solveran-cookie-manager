@@ -16,6 +16,15 @@
           <span id="brand-icon" class="scm-brand-icon"></span>
           <h1 class="scm-title">Solveran Cookie Manager</h1>
           <span class="scm-header-spacer"></span>
+          <button
+            id="lock-btn"
+            class="scm-lock-btn"
+            type="button"
+            aria-pressed="false"
+            aria-label="Domain lock"
+            title="Domain lock"
+            hidden
+          ></button>
           <div id="theme-switcher" class="scm-theme-switcher" role="group" aria-label="Theme"></div>
         </div>
         <div class="scm-header-row">
@@ -39,6 +48,7 @@
       </main>
       <footer id="actionbar" class="scm-actionbar" hidden></footer>
       <div id="snackbar" class="scm-snackbar" role="status" aria-live="polite"></div>
+      <div id="modal-host"></div>
     </div>
     <script type="module" src="/src/popup/main.ts"></script>
   </body>
