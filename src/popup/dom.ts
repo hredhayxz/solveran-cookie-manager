@@ -1,8 +1,8 @@
 /**
  * Small DOM helpers for the popup. All dynamic content goes through
  * textContent (never innerHTML) so cookie names/values can never inject
- * markup — the only innerHTML uses are the static, trusted SVG strings
- * below.
+ * markup. The only markup strings in this module are the static, trusted
+ * SVGs below, which reach the DOM exclusively through svgNode().
  */
 
 export interface ElementOptions {
@@ -14,6 +14,9 @@ export interface ElementOptions {
   children?: Array<Node | string>;
 }
 
+/** Real IDL booleans get property assignment; everything else is an attribute. */
+const IDL_BOOLEAN_ATTRS = new Set(['hidden', 'disabled', 'checked', 'open', 'selected']);
+
 export function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
   options: ElementOptions = {},
@@ -22,16 +25,28 @@ export function el<K extends keyof HTMLElementTagNameMap>(
   if (options.class) node.className = options.class;
   for (const [key, value] of Object.entries(options.attrs ?? {})) {
     if (typeof value === 'boolean') {
-      (node as unknown as Record<string, unknown>)[key] = value;
-      if (value) node.setAttribute(key, '');
+      if (IDL_BOOLEAN_ATTRS.has(key)) {
+        (node as unknown as Record<string, unknown>)[key] = value;
+      } else {
+        // aria-*/data-* and friends serialize as explicit strings so their
+        // state semantics are never lost to empty-attribute quirks.
+        node.setAttribute(key, value ? 'true' : 'false');
+      }
     } else {
       node.setAttribute(key, String(value));
     }
   }
   for (const child of options.children ?? []) {
+    // String children are ALWAYS text content — hostile cookie names/values
+    // must render inert, and trusted SVGs go through svgNode() explicitly.
     node.append(child);
   }
   return node;
+}
+
+/** Parses a trusted static SVG string into a real SVG element. */
+export function svgNode(svg: string): Element {
+  return new DOMParser().parseFromString(svg, 'image/svg+xml').documentElement;
 }
 
 /** ---------- Static, trusted inline SVGs ---------- */

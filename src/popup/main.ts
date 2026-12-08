@@ -8,7 +8,7 @@ import {
   UNDO_TTL_MS,
 } from '@/services/cookieService';
 import { getActiveTabContext } from '@/services/tabContext';
-import type { CookieDraft, ScmCookie } from '@/services/types';
+import type { CookieDraft, ScmCookie, ServiceResult } from '@/services/types';
 import {
   BRAND_ICON_SVG,
   EMPTY_COOKIES_SVG,
@@ -17,8 +17,10 @@ import {
   THEME_LIGHT_SVG,
   THEME_SYSTEM_SVG,
   el,
+  svgNode,
 } from './dom';
 import { renderCookieList } from './list';
+import { clearEditorDraft } from './editor';
 import { cookieKey, filterCookies, Store } from './store';
 import { ThemeManager, type ThemeMode } from './theme';
 import type { EditorCallbacks } from './editor';
@@ -27,7 +29,8 @@ import type { EditorCallbacks } from './editor';
  * Popup boot: wires the static skeleton (popup.html) to the engine. The
  * popup re-renders from the Store on every change; all dynamic content goes
  * through textContent so cookie values can never inject markup. Clear-All
- * undo runs through the engine's UndoBuffer (5-second single-slot TTL).
+ * undo runs through the engine's UndoBuffer (5-second single-slot TTL); a
+ * no-op wipe never clobbers an armed undo slot.
  */
 
 const MODE_ORDER: readonly ThemeMode[] = ['system', 'light', 'dark'];
@@ -84,10 +87,6 @@ function grabElements(): PopupElements {
   return { app, domainChip, countPill, searchInput, themeSwitcher, mainContent, cookieList, emptyState, actionbar, snackbar };
 }
 
-function svgNode(svg: string): Element {
-  return new DOMParser().parseFromString(svg, 'image/svg+xml').documentElement;
-}
-
 interface PopupController {
   dom: PopupElements;
   store: Store;
@@ -95,46 +94,69 @@ interface PopupController {
 }
 
 let snackbarTimer = 0;
+let armedUndo: (() => Promise<void>) | null = null;
 
-function showSnackbar(controller: PopupController, message: string): void {
+function hideSnackbar(controller: PopupController): void {
+  window.clearTimeout(snackbarTimer);
+  armedUndo = null;
+  controller.dom.snackbar.classList.remove('scm-snackbar-visible');
+}
+
+function renderSnackbar(
+  controller: PopupController,
+  message: string,
+  undoHandler: (() => Promise<void>) | null,
+): void {
   const { dom } = controller;
   window.clearTimeout(snackbarTimer);
   dom.snackbar.textContent = '';
   dom.snackbar.append(el('span', { class: 'scm-snackbar-text', children: [message] }));
+  if (undoHandler !== null) {
+    const undoBtn = el('button', {
+      class: 'scm-snackbar-action',
+      attrs: { type: 'button' },
+      children: ['Undo'],
+    });
+    undoBtn.addEventListener('click', () => {
+      const handler = armedUndo;
+      armedUndo = null;
+      hideSnackbar(controller);
+      if (handler) void handler();
+    });
+    dom.snackbar.append(undoBtn);
+  }
+  armedUndo = undoHandler;
   dom.snackbar.classList.add('scm-snackbar-visible');
   snackbarTimer = window.setTimeout(() => {
+    armedUndo = null;
     dom.snackbar.classList.remove('scm-snackbar-visible');
   }, UNDO_TTL_MS);
+}
+
+/** Plain message. Keeps the Undo button when an undo slot is still armed. */
+function showSnackbar(controller: PopupController, message: string): void {
+  renderSnackbar(controller, message, armedUndo);
 }
 
 /** Snackbar with an Undo action; the window closes with the snackbar. */
 function showUndoSnackbar(
   controller: PopupController,
   message: string,
-  onUndo: () => Promise<void>,
+  performUndo: () => Promise<ServiceResult<{ restored: number }>>,
 ): void {
-  const { dom } = controller;
-  window.clearTimeout(snackbarTimer);
-  dom.snackbar.textContent = '';
-  const undoBtn = el('button', {
-    class: 'scm-snackbar-action',
-    attrs: { type: 'button' },
-    children: ['Undo'],
+  renderSnackbar(controller, message, async () => {
+    const undone = await performUndo();
+    if (undone.success) {
+      await refreshCookies(controller);
+      showSnackbar(
+        controller,
+        `Restored ${undone.data.restored} cookie${undone.data.restored === 1 ? '' : 's'}`,
+      );
+    } else {
+      // Expired or empty slot — say so instead of silently no-oping.
+      showSnackbar(controller, undone.error);
+    }
   });
-  undoBtn.addEventListener('click', () => {
-    hideSnackbar(controller);
-    void onUndo();
-  });
-  dom.snackbar.append(el('span', { class: 'scm-snackbar-text', children: [message] }), undoBtn);
-  dom.snackbar.classList.add('scm-snackbar-visible');
-  snackbarTimer = window.setTimeout(() => {
-    dom.snackbar.classList.remove('scm-snackbar-visible');
-  }, UNDO_TTL_MS);
-}
-
-function hideSnackbar(controller: PopupController): void {
-  window.clearTimeout(snackbarTimer);
-  controller.dom.snackbar.classList.remove('scm-snackbar-visible');
 }
 
 async function refreshCookies(controller: PopupController): Promise<void> {
@@ -146,7 +168,9 @@ async function refreshCookies(controller: PopupController): Promise<void> {
   }
   const result = await listCookiesForTab(ctx);
   if (!result.success) {
+    // A broken cookies API must not masquerade as an empty jar.
     store.set({ cookies: [], expandedKey: '' });
+    showSnackbar(controller, result.error);
     return;
   }
   const expandedKey = store.get().expandedKey;
@@ -178,7 +202,7 @@ function renderEmptyState(controller: PopupController): void {
   const state = controller.store.get();
   dom.emptyState.textContent = '';
   dom.emptyState.hidden = false;
-  if (state.ctx === null) {
+  if (state.ctx === null || !state.loaded) {
     dom.emptyState.append(el('p', { children: ['Loading…'] }));
     dom.actionbar.hidden = true;
     return;
@@ -188,6 +212,13 @@ function renderEmptyState(controller: PopupController): void {
     dom.emptyState.append(el('p', { class: 'scm-empty-title', children: ['No cookies here'] }));
     dom.emptyState.append(el('p', { class: 'scm-empty-reason', children: [state.ctx.reason] }));
     dom.actionbar.hidden = true;
+    return;
+  }
+  if (state.creating) {
+    // The creation drawer occupies the list area — don't stack the big
+    // empty state above it.
+    dom.emptyState.hidden = true;
+    dom.actionbar.hidden = false;
     return;
   }
   if (state.cookies.length === 0) {
@@ -216,6 +247,10 @@ function renderEmptyState(controller: PopupController): void {
 
 function renderThemeSwitcher(controller: PopupController, theme: ThemeManager, mode: ThemeMode): void {
   const { dom } = controller;
+  // Preserve keyboard focus across the rebuild.
+  const focusedMode = dom.themeSwitcher.contains(document.activeElement)
+    ? (document.activeElement?.getAttribute('data-theme-mode') ?? null)
+    : null;
   dom.themeSwitcher.textContent = '';
   for (const candidate of MODE_ORDER) {
     const btn = el('button', {
@@ -227,12 +262,18 @@ function renderThemeSwitcher(controller: PopupController, theme: ThemeManager, m
         title: MODE_LABEL[candidate],
         'data-theme-mode': candidate,
       },
-      children: [MODE_ICON[candidate]],
+      children: [svgNode(MODE_ICON[candidate])],
     });
     btn.addEventListener('click', () => {
       void theme.setMode(candidate);
     });
     dom.themeSwitcher.append(btn);
+  }
+  if (focusedMode !== null) {
+    const target = dom.themeSwitcher.querySelector<HTMLElement>(
+      `[data-theme-mode="${focusedMode}"]`,
+    );
+    target?.focus();
   }
 }
 
@@ -268,15 +309,25 @@ async function onClearAll(controller: PopupController): Promise<void> {
     return;
   }
   const { removed, snapshot } = result.data;
+  if (removed === 0) {
+    // A no-op wipe must never clobber a still-armed undo slot.
+    showSnackbar(controller, 'No cookies to clear');
+    return;
+  }
   undoBuffer.pushSnapshot(snapshot);
-  store.set({ cookies: [], expandedKey: '', creating: false });
-  showUndoSnackbar(controller, `Cleared ${removed} cookie${removed === 1 ? '' : 's'}`, async () => {
-    const undone = await undoBuffer.undo();
-    if (undone.success) {
-      await refreshCookies(controller);
-      showSnackbar(controller, `Restored ${undone.data.restored} cookie${undone.data.restored === 1 ? '' : 's'}`);
-    }
-  });
+  clearEditorDraft();
+  store.set({ expandedKey: '', creating: false });
+  // Reflect the real jar (partial failures or mid-flight saves stay visible).
+  await refreshCookies(controller);
+  showUndoSnackbar(
+    controller,
+    `Cleared ${removed} cookie${removed === 1 ? '' : 's'}`,
+    async () => {
+      const undone = await undoBuffer.undo();
+      if (undone.success) clearEditorDraft();
+      return undone;
+    },
+  );
 }
 
 function editorCallbacks(controller: PopupController): EditorCallbacks {
@@ -289,10 +340,22 @@ function editorCallbacks(controller: PopupController): EditorCallbacks {
     async onSave(draft: CookieDraft, _key: string | null): Promise<void> {
       const ctx = controller.store.get().ctx;
       if (ctx === null || ctx.kind === 'restricted') return;
+      // Snapshot the user's expansion state so a toggle chosen during the
+      // save await is never clobbered by the result.
+      const before = controller.store.get();
+      const keyBefore = before.expandedKey;
+      const creatingBefore = before.creating;
       const result = await saveCookie(draft, ctx);
       if (result.success) {
+        clearEditorDraft();
         await refreshCookies(controller);
-        controller.store.set({ creating: false, expandedKey: cookieKey(result.data) });
+        const after = controller.store.get();
+        const savedKey = cookieKey(result.data);
+        const savedExists = after.cookies.some((cookie) => cookieKey(cookie) === savedKey);
+        const untouched = after.expandedKey === keyBefore && after.creating === creatingBefore;
+        if (savedExists && untouched) {
+          controller.store.set({ creating: false, expandedKey: savedKey });
+        }
         showSnackbar(controller, 'Cookie saved');
       } else {
         showSnackbar(controller, result.error);
@@ -301,6 +364,7 @@ function editorCallbacks(controller: PopupController): EditorCallbacks {
     async onDelete(cookie: ScmCookie): Promise<void> {
       const result = await deleteCookie(cookie);
       if (result.success) {
+        clearEditorDraft(cookieKey(cookie));
         await refreshCookies(controller);
         controller.store.set({ expandedKey: '' });
         showSnackbar(controller, `Deleted ${cookie.name}`);
@@ -309,6 +373,7 @@ function editorCallbacks(controller: PopupController): EditorCallbacks {
       }
     },
     onCancel(): void {
+      clearEditorDraft();
       controller.store.set({ creating: false, expandedKey: '' });
     },
   };
@@ -316,18 +381,24 @@ function editorCallbacks(controller: PopupController): EditorCallbacks {
 
 function render(controller: PopupController): void {
   const { dom, store } = controller;
-  const state = store.get();
   renderHeader(controller);
   renderEmptyState(controller);
-  renderCookieList(dom.cookieList, state, editorCallbacks(controller));
+  renderCookieList(dom.cookieList, store.get(), editorCallbacks(controller));
 }
+
+// One ThemeManager per popup document; a fresh boot disposes the previous
+// instance so stale matchMedia listeners can never repaint.
+let activeThemeManager: ThemeManager | null = null;
 
 export async function boot(): Promise<void> {
   const dom = grabElements();
   const controller: PopupController = { dom, store: new Store(), undoBuffer: new UndoBuffer() };
 
-  // Theme first (class on <html>); the switcher re-renders on every change.
+  activeThemeManager?.dispose();
   const theme = new ThemeManager();
+  activeThemeManager = theme;
+
+  // Theme first (class on <html>); the switcher re-renders on every change.
   const mode = await theme.init((newMode) => {
     renderThemeSwitcher(controller, theme, newMode);
   });
@@ -350,7 +421,8 @@ export async function boot(): Promise<void> {
   const ctx = await getActiveTabContext();
   controller.store.set({ ctx });
   await refreshCookies(controller);
-  render(controller);
+  // Flipping `loaded` re-renders; the Loading… state never flashes through.
+  controller.store.set({ loaded: true });
 }
 
 // Auto-boot in the real popup; tests import boot() explicitly. The guard is

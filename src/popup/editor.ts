@@ -19,7 +19,16 @@ import { el } from './dom';
  * - Name is editable on creation, read-only on edit (cookie identity).
  * - The value gets JSON pretty-print / URL-decode previews + copy.
  * - SameSite=None auto-flips Secure on (the engine re-enforces at save).
- * - Host-only cookies hide the domain input (Chrome manages their domain).
+ * - Host-only cookies disable the domain input (Chrome manages their domain).
+ *
+ * In-progress drafts survive re-renders: every keystroke lands in a
+ * module-level cache keyed by the row identity (or 'creating'), and
+ * renderEditorCard rehydrates from it. main.ts clears entries via
+ * clearEditorDraft() when a draft is committed, cancelled, or invalidated.
+ *
+ * Field markup follows the WHATWG label content model: caption labels use
+ * label[for] pointing at the control's id, and tools/switches never nest
+ * inside a caption label.
  */
 
 export interface EditorCallbacks {
@@ -40,7 +49,7 @@ const SAME_SITE_OPTIONS: ReadonlyArray<{ value: ScmSameSite; label: string }> = 
   { value: 'unspecified', label: 'Unspecified' },
 ];
 
-interface EditorForm {
+export interface EditorForm {
   name: string;
   value: string;
   domain: string;
@@ -52,6 +61,18 @@ interface EditorForm {
   hostOnly: boolean;
   httpOnly: boolean;
   secure: boolean;
+}
+
+const CREATE_DRAFT_KEY = 'creating';
+const draftCache = new Map<string, EditorForm>();
+
+/** Drops cached in-progress drafts (one key, or all). */
+export function clearEditorDraft(key?: string): void {
+  if (key === undefined) {
+    draftCache.clear();
+  } else {
+    draftCache.delete(key);
+  }
 }
 
 function formFromCookie(cookie: ScmCookie): EditorForm {
@@ -88,7 +109,7 @@ function pad(value: number): string {
   return String(value).padStart(2, '0');
 }
 
-/** Epoch seconds → 'YYYY-MM-DDTHH:mm' in the local timezone. */
+/** Epoch seconds → 'YYYY-MM-DDTHH:mm' in the local timezone (minute precision). */
 export function epochToDatetimeInput(epochSeconds: number): string {
   const date = new Date(epochSeconds * 1000);
   if (Number.isNaN(date.getTime())) return '';
@@ -133,15 +154,18 @@ function applyFixedToForm(form: EditorForm, fixed: CookieDraft): EditorForm {
   };
 }
 
+let uidCounter = 0;
+
 function switchField(
   labelText: string,
+  flag: 'hostOnly' | 'httpOnly' | 'secure' | 'session',
   checked: boolean,
   onChange: (checked: boolean) => void,
   disabled = false,
 ): HTMLElement {
   const input = el('input', {
     class: 'scm-switch-input',
-    attrs: { type: 'checkbox' },
+    attrs: { type: 'checkbox', 'data-flag': flag },
   });
   input.checked = checked;
   input.disabled = disabled;
@@ -156,18 +180,33 @@ function switchField(
   return label;
 }
 
-function fieldRow(labelText: string, control: HTMLElement, hint?: string): HTMLElement {
-  const label = el('label', { class: 'scm-field' });
-  label.append(el('span', { class: 'scm-field-label', children: [labelText] }));
-  label.append(control);
-  if (hint) label.append(el('span', { class: 'scm-field-hint', children: [hint] }));
-  return label;
+/**
+ * Caption + control + hint as siblings (WHATWG label content model: caption
+ * labels use label[for], never wrapping labelable descendants).
+ */
+function fieldRow(
+  labelText: string,
+  controlId: string,
+  control: HTMLElement,
+  hint?: string,
+): HTMLElement {
+  const row = el('div', { class: 'scm-field' });
+  row.append(el('label', { class: 'scm-field-label', attrs: { for: controlId }, children: [labelText] }));
+  row.append(control);
+  if (hint) row.append(el('span', { class: 'scm-field-hint', children: [hint] }));
+  return row;
 }
 
 export function renderEditorCard(cookie: ScmCookie | null, callbacks: EditorCallbacks): HTMLElement {
   const isCreate = cookie === null;
-  let form: EditorForm = isCreate ? blankForm() : formFromCookie(cookie);
+  const cacheKey = isCreate ? CREATE_DRAFT_KEY : cookieKey(cookie);
+  let form: EditorForm = draftCache.get(cacheKey) ?? (isCreate ? blankForm() : formFromCookie(cookie));
   let previewMode: 'json' | 'decode' | null = null;
+  let copyTimer = 0;
+
+  const saveDraft = (): void => {
+    draftCache.set(cacheKey, { ...form });
+  };
 
   const root = el('form', {
     class: 'scm-editor',
@@ -177,26 +216,30 @@ export function renderEditorCard(cookie: ScmCookie | null, callbacks: EditorCall
   root.append(grid);
 
   // --- name
+  const nameId = `scm-field-${++uidCounter}`;
   const nameInput = el('input', {
     class: 'scm-input scm-mono',
-    attrs: { type: 'text', name: 'name', autocomplete: 'off', spellcheck: 'false' },
+    attrs: { type: 'text', name: 'name', id: nameId, autocomplete: 'off', spellcheck: 'false' },
   });
   nameInput.value = form.name;
   nameInput.disabled = !isCreate;
   nameInput.addEventListener('input', () => {
     form.name = nameInput.value;
+    saveDraft();
     refreshValidation();
   });
-  grid.append(fieldRow('Name', nameInput, isCreate ? undefined : 'Cookie identity — read-only on edit'));
+  grid.append(fieldRow('Name', nameId, nameInput, isCreate ? undefined : 'Cookie identity — read-only on edit'));
 
-  // --- value + tools
+  // --- value + tools (tools and preview are siblings of the caption label)
+  const valueId = `scm-field-${++uidCounter}`;
   const valueInput = el('textarea', {
     class: 'scm-input scm-textarea scm-mono',
-    attrs: { name: 'value', rows: '3', spellcheck: 'false' },
+    attrs: { name: 'value', id: valueId, rows: '3', spellcheck: 'false' },
   });
   valueInput.value = form.value;
   valueInput.addEventListener('input', () => {
     form.value = valueInput.value;
+    saveDraft();
     refreshValidation();
     refreshPreview();
   });
@@ -207,12 +250,14 @@ export function renderEditorCard(cookie: ScmCookie | null, callbacks: EditorCall
       return;
     }
     previewOut.hidden = false;
-    previewOut.classList.toggle('scm-preview-miss', previewOut.textContent?.startsWith('(') ?? false);
-    if (previewMode === 'json') {
-      previewOut.textContent = jsonValuePreview(form.value) ?? '(value is not a JSON object or array)';
-    } else {
-      previewOut.textContent = decodeValuePreview(form.value) ?? '(malformed percent-encoding)';
-    }
+    // Compute the text first, then style from the fresh string (a stale
+    // read used to lag the miss styling one refresh behind).
+    const text =
+      previewMode === 'json'
+        ? (jsonValuePreview(form.value) ?? '(value is not a JSON object or array)')
+        : (decodeValuePreview(form.value) ?? '(malformed percent-encoding)');
+    previewOut.textContent = text;
+    previewOut.classList.toggle('scm-preview-miss', text.startsWith('('));
   }
   const copyStatus = el('span', { class: 'scm-field-hint', children: [''] });
   async function copyValue(): Promise<void> {
@@ -222,96 +267,94 @@ export function renderEditorCard(cookie: ScmCookie | null, callbacks: EditorCall
     } catch {
       copyStatus.textContent = 'Copy unavailable';
     }
-    window.setTimeout(() => {
+    window.clearTimeout(copyTimer);
+    copyTimer = window.setTimeout(() => {
       copyStatus.textContent = '';
     }, 1500);
   }
   const valueTools = el('div', {
     class: 'scm-value-tools',
     children: [
-      el('button', {
-        class: 'scm-tool-btn',
-        attrs: { type: 'button' },
-        children: ['JSON'],
-      }),
-      el('button', {
-        class: 'scm-tool-btn',
-        attrs: { type: 'button' },
-        children: ['Decode'],
-      }),
-      el('button', {
-        class: 'scm-tool-btn',
-        attrs: { type: 'button' },
-        children: ['Copy'],
-      }),
+      el('button', { class: 'scm-tool-btn', attrs: { type: 'button', 'data-tool': 'json' }, children: ['JSON'] }),
+      el('button', { class: 'scm-tool-btn', attrs: { type: 'button', 'data-tool': 'decode' }, children: ['Decode'] }),
+      el('button', { class: 'scm-tool-btn', attrs: { type: 'button', 'data-tool': 'copy' }, children: ['Copy'] }),
       copyStatus,
     ],
   });
-  const [jsonBtn, decodeBtn, copyBtn] = Array.from(valueTools.querySelectorAll('button'));
-  jsonBtn?.addEventListener('click', () => {
+  valueTools.querySelector<HTMLButtonElement>('[data-tool="json"]')?.addEventListener('click', () => {
     previewMode = previewMode === 'json' ? null : 'json';
     refreshPreview();
   });
-  decodeBtn?.addEventListener('click', () => {
+  valueTools.querySelector<HTMLButtonElement>('[data-tool="decode"]')?.addEventListener('click', () => {
     previewMode = previewMode === 'decode' ? null : 'decode';
     refreshPreview();
   });
-  copyBtn?.addEventListener('click', () => {
+  valueTools.querySelector<HTMLButtonElement>('[data-tool="copy"]')?.addEventListener('click', () => {
     void copyValue();
   });
-  const valueField = fieldRow('Value', valueInput);
+  const valueField = fieldRow('Value', valueId, valueInput);
   valueField.append(valueTools, previewOut);
   grid.append(valueField);
 
   // --- domain + path
+  const domainId = `scm-field-${++uidCounter}`;
   const domainInput = el('input', {
     class: 'scm-input scm-mono',
-    attrs: { type: 'text', name: 'domain', autocomplete: 'off', spellcheck: 'false' },
+    attrs: { type: 'text', name: 'domain', id: domainId, autocomplete: 'off', spellcheck: 'false' },
   });
   domainInput.value = form.domain;
+  // Host-only cookies are Chrome-managed: the domain field is inert whenever
+  // the switch is on (at render time, not only on flips).
+  domainInput.disabled = form.hostOnly;
   domainInput.addEventListener('input', () => {
     form.domain = domainInput.value;
+    saveDraft();
     refreshValidation();
   });
-  grid.append(fieldRow('Domain', domainInput, 'Blank = current site (host-only)'));
+  grid.append(fieldRow('Domain', domainId, domainInput, 'Blank = current site (host-only)'));
 
+  const pathId = `scm-field-${++uidCounter}`;
   const pathInput = el('input', {
     class: 'scm-input scm-mono',
-    attrs: { type: 'text', name: 'path', autocomplete: 'off', spellcheck: 'false' },
+    attrs: { type: 'text', name: 'path', id: pathId, autocomplete: 'off', spellcheck: 'false' },
   });
   pathInput.value = form.path;
   pathInput.addEventListener('input', () => {
     form.path = pathInput.value;
+    saveDraft();
     refreshValidation();
   });
-  grid.append(fieldRow('Path', pathInput));
+  grid.append(fieldRow('Path', pathId, pathInput));
 
-  // --- expiration + session switch
+  // --- expiration + session switch (switch lives OUTSIDE the caption label)
+  const expiryId = `scm-field-${++uidCounter}`;
   const expiryInput = el('input', {
     class: 'scm-input',
-    attrs: { type: 'datetime-local', name: 'expiration' },
+    attrs: { type: 'datetime-local', name: 'expiration', id: expiryId },
   });
   expiryInput.value = form.expiryInput;
+  expiryInput.disabled = form.session;
   expiryInput.addEventListener('change', () => {
     form.expiryInput = expiryInput.value;
+    saveDraft();
     refreshValidation();
   });
-  const expiryRow = el('div', {
-    class: 'scm-expiry-row',
-    children: [expiryInput, switchField('Session cookie', form.session, (checked) => {
-      form.session = checked;
-      expiryInput.disabled = checked;
-      if (checked) {
-        expiryInput.value = '';
-        form.expiryInput = '';
-      }
-      refreshValidation();
-    })],
+  const sessionSwitch = switchField('Session cookie', 'session', form.session, (checked) => {
+    form.session = checked;
+    expiryInput.disabled = checked;
+    if (checked) {
+      expiryInput.value = '';
+      form.expiryInput = '';
+    }
+    saveDraft();
+    refreshValidation();
   });
-  grid.append(fieldRow('Expiration', expiryRow, 'Local timezone'));
+  const expiryRow = el('div', { class: 'scm-expiry-row', children: [expiryInput, sessionSwitch] });
+  grid.append(fieldRow('Expiration', expiryId, expiryRow, 'Local timezone'));
 
   // --- sameSite
-  const sameSiteSelect = el('select', { class: 'scm-input scm-select', attrs: { name: 'sameSite' } });
+  const sameSiteId = `scm-field-${++uidCounter}`;
+  const sameSiteSelect = el('select', { class: 'scm-input scm-select', attrs: { name: 'sameSite', id: sameSiteId } });
   for (const option of SAME_SITE_OPTIONS) {
     const opt = el('option', { attrs: { value: option.value }, children: [option.label] });
     if (option.value === form.sameSite) opt.selected = true;
@@ -325,24 +368,28 @@ export function renderEditorCard(cookie: ScmCookie | null, callbacks: EditorCall
       form.secure = true;
       secureSwitchInput.checked = true;
     }
+    saveDraft();
     refreshValidation();
   });
-  grid.append(fieldRow('SameSite', sameSiteSelect));
+  grid.append(fieldRow('SameSite', sameSiteId, sameSiteSelect));
 
   // --- flags
   let secureSwitchInput: HTMLInputElement;
   const flagsRow = el('div', { class: 'scm-flags-row' });
-  const hostOnlySwitch = switchField('Host only', form.hostOnly, (checked) => {
+  const hostOnlySwitch = switchField('Host only', 'hostOnly', form.hostOnly, (checked) => {
     form.hostOnly = checked;
     domainInput.disabled = checked;
+    saveDraft();
     refreshValidation();
   });
-  const httpOnlySwitch = switchField('HttpOnly', form.httpOnly, (checked) => {
+  const httpOnlySwitch = switchField('HttpOnly', 'httpOnly', form.httpOnly, (checked) => {
     form.httpOnly = checked;
+    saveDraft();
     refreshValidation();
   });
-  const secureSwitch = switchField('Secure', form.secure, (checked) => {
+  const secureSwitch = switchField('Secure', 'secure', form.secure, (checked) => {
     form.secure = checked;
+    saveDraft();
     refreshValidation();
   });
   secureSwitchInput = secureSwitch.querySelector('input') as HTMLInputElement;
@@ -363,6 +410,17 @@ export function renderEditorCard(cookie: ScmCookie | null, callbacks: EditorCall
     };
     const result = validateCookieDraft(toDraft(form), ctx);
     const bytes = byteLength(form.name) + byteLength(form.value);
+
+    // Local editor hint: unchecking Host only with a blank domain silently
+    // saves a host-only cookie — explain the snap-back before it happens.
+    if (!form.hostOnly && form.domain.trim() === '') {
+      validation.append(
+        el('div', {
+          class: 'scm-validation-warning',
+          children: ['Blank domain saves a host-only cookie for the current site.'],
+        }),
+      );
+    }
 
     if (result.ok && result.warnings.length === 0 && bytes <= MAX_COOKIE_BYTES) {
       validation.append(el('span', { class: 'scm-validation-ok', children: ['Valid cookie'] }));
@@ -385,6 +443,7 @@ export function renderEditorCard(cookie: ScmCookie | null, callbacks: EditorCall
           const applied = applyAutoFixes(toDraft(form));
           form = applyFixedToForm(form, applied.draft);
           syncFormControls();
+          saveDraft();
           refreshValidation();
         });
         fixRow.append(chip);
@@ -405,12 +464,14 @@ export function renderEditorCard(cookie: ScmCookie | null, callbacks: EditorCall
     for (const opt of Array.from(sameSiteSelect.options)) {
       opt.selected = opt.value === form.sameSite;
     }
-    for (const sw of Array.from(flagsRow.querySelectorAll('input'))) {
-      const label = sw.closest('label')?.textContent ?? '';
-      if (label.startsWith('Host only')) sw.checked = form.hostOnly;
-      if (label.startsWith('HttpOnly')) sw.checked = form.httpOnly;
-      if (label.startsWith('Secure')) sw.checked = form.secure;
-    }
+    const byFlag = (flag: string): HTMLInputElement | null =>
+      flagsRow.querySelector<HTMLInputElement>(`input[data-flag="${flag}"]`);
+    const hostOnlyInput = byFlag('hostOnly');
+    const httpOnlyInput = byFlag('httpOnly');
+    const secureInput = byFlag('secure');
+    if (hostOnlyInput) hostOnlyInput.checked = form.hostOnly;
+    if (httpOnlyInput) httpOnlyInput.checked = form.httpOnly;
+    if (secureInput) secureInput.checked = form.secure;
   }
 
   refreshValidation();

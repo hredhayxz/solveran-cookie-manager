@@ -9,6 +9,8 @@ import type { ScmCookie, TabContext } from '../services/types';
 export interface PopupState {
   /** Active-tab classification; null until the first load resolves. */
   ctx: TabContext | null;
+  /** False until the first cookie listing settles — prevents empty-state flashes. */
+  loaded: boolean;
   cookies: ScmCookie[];
   /** Search filter — matches name, value, or domain (case-insensitive). */
   query: string;
@@ -25,6 +27,7 @@ export function cookieKey(cookie: Pick<ScmCookie, 'domain' | 'path' | 'name' | '
 export function initialState(): PopupState {
   return {
     ctx: null,
+    loaded: false,
     cookies: [],
     query: '',
     expandedKey: '',

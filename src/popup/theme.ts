@@ -81,12 +81,22 @@ export class ThemeManager {
   private watchSystemPreference(): void {
     if (typeof window.matchMedia !== 'function') return;
     try {
-      this.media?.removeEventListener?.('change', this.onMediaChange);
+      this.dispose();
       this.media = window.matchMedia('(prefers-color-scheme: dark)');
       this.media.addEventListener('change', this.onMediaChange);
     } catch {
       /* very old engines only have the deprecated addListener — fine to skip */
     }
+  }
+
+  /** Detaches the OS-preference listener so a disposed manager never repaints. */
+  dispose(): void {
+    try {
+      this.media?.removeEventListener?.('change', this.onMediaChange);
+    } catch {
+      /* nothing to detach */
+    }
+    this.media = null;
   }
 
   private onMediaChange = (): void => {

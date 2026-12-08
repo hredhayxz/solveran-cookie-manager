@@ -470,16 +470,30 @@ export async function deleteAllForDomain(
     return listed;
   }
   const snapshot = listed.data;
-  const results = await Promise.allSettled(
-    snapshot.map((cookie) =>
-      chrome.cookies.remove({
+  // Removals are sequential: concurrent removes all read the jar before any
+  // delete lands, so two same-shape removes can target the same cookie and
+  // strand another. A per-cookie catch keeps going on individual failures.
+  for (const cookie of snapshot) {
+    try {
+      await chrome.cookies.remove({
         url: cookieRequestUrl(cookie),
         name: cookie.name,
         storeId: cookie.storeId,
-      }),
-    ),
+      });
+    } catch {
+      /* keep removing the rest; the diff below reports reality */
+    }
+  }
+  // chrome.cookies.remove resolves with details even when nothing matched,
+  // so a resolved promise is NOT proof of removal — re-list and diff the
+  // jar against the snapshot for the true removal count.
+  const after = await listCookiesForTab(ctx);
+  const remainingKeys = new Set(
+    after.success ? after.data.map((cookie) => `${cookie.storeId}|${cookie.domain}|${cookie.path}|${cookie.name}`) : [],
   );
-  const removed = results.filter((r) => r.status === 'fulfilled').length;
+  const removed = snapshot.filter(
+    (cookie) => !remainingKeys.has(`${cookie.storeId}|${cookie.domain}|${cookie.path}|${cookie.name}`),
+  ).length;
   return { success: true, data: { removed, snapshot } };
 }
 
@@ -492,7 +506,7 @@ interface Snapshot {
 
 /**
  * Single-slot undo buffer: the newest Clear-All replaces any previous
- * snapshot; restores expire after UNDO_TTL_MS (10 s).
+ * snapshot; restores expire after UNDO_TTL_MS (5 s).
  */
 export class UndoBuffer {
   private snapshot: Snapshot | null = null;
