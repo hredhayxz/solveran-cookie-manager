@@ -12,6 +12,7 @@ A lightweight, ultra-fast, privacy-first **Manifest V3** browser extension for i
 - [x] Import/export parsers: JSON (EditThisCookie-compatible), Netscape, cookie-header; auto-detection
 - [x] Google-standard popup UI: 420px layout, light/dark/system themes, search, inline cookie editor
 - [x] Import/export modals, domain lock, keyboard shortcuts, E2E regression suite
+- [x] GitHub Actions CI/CD pipeline (Node 20/22 matrix, shuffle verification, tagged release packaging + SHA-256 checksums)
 
 ## Architecture
 
@@ -62,6 +63,7 @@ Requires Node.js ≥ 20.
 ```bash
 npm install
 npm run build        # type-check (strict) + production build to dist/
+npm run package      # build + validate + zip dist/ and SHA256SUMS.txt into release/
 npm run dev          # watch-mode build — reload the extension after changes
 npm test             # run the full test suite
 npm run test:watch   # watch mode
@@ -92,7 +94,7 @@ For development iterations, run `npm run dev` (watch build) and click the reload
 
 ## Testing
 
-Run with `npm test` — **858 tests across 37 suites, all green** (also verified under `vitest --sequence.shuffle` for order independence). Suites:
+Run with `npm test` — **864 tests across 38 suites, all green** (also verified under `vitest --sequence.shuffle` for order independence). Suites:
 
 - `toolchain.test.ts` — manifest structure, permissions, CSP, icon pixel integrity (alpha/RGB decoded from the actual PNGs), zero-flash theme boot, design tokens
 - `build-config.test.ts` — multi-entry Vite configuration (node realm)
@@ -132,6 +134,12 @@ Run with `npm test` — **858 tests across 37 suites, all green** (also verified
 - `qa-lock-attacks.test.ts` — adversarial domain-lock suite: read/write storage fault injection, concurrent toggle serialization, IDN punycode/unicode parity, corrupt storage normalization, external lock-change chrome sync
 - `qa-modal-attacks.test.ts` — adversarial modal suite: hidden-pane focus-trap exclusion, stacked-modal Escape/Tab ordering, autofocus on open, UTF-8 byte counts, BOM-prefixed inputs, stale-plan invalidation, store-aware duplicate detection, 1000-item and 10 MB pastes
 - `qa-shortcut-e2e-attacks.test.ts` — adversarial shortcut & E2E suite: Enter on editor buttons, Clear-All Undo lock gate, TTL expiry under open modals, rapid layer alternation, restricted-page guards
+- `ci-release.test.ts` — GitHub Actions CI/CD workflow verification and extension packaging/version-sync validation
+
+## CI/CD & Releases
+
+- **Continuous Integration** (`.github/workflows/ci.yml`): runs on every push and pull request to `main` across Node 20 and 22 — executes `npm ci`, `npm run build`, `npm test`, `npx vitest run --sequence.shuffle`, validates & zips the extension bundle, and uploads the build artifact.
+- **Tagged Releases** (`.github/workflows/release.yml`): pushing a version tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`) verifies that the tag matches `package.json` and `public/manifest.json`, runs the full test and shuffle suites, and publishes a GitHub Release with `solveran-cookie-manager-v<version>.zip` and `SHA256SUMS.txt`.
 
 ### Cookie engine semantics
 
