@@ -75,7 +75,7 @@ export interface SeedCookieOptions {
   httpOnly?: boolean;
   /** Epoch seconds; omit for a session cookie. */
   expirationDate?: number;
-  sameSite?: chrome.cookies.SameSiteStatus;
+  sameSite?: 'no_restriction' | 'lax' | 'strict' | 'unspecified';
   storeId?: string;
   hostOnly?: boolean;
 }
