@@ -129,10 +129,10 @@ describe('parseJsonCookies: normalization', () => {
     expect(batch.cookies[0]?.secure).toBe(false);
   });
 
-  it('normalizes `expires` epoch milliseconds to seconds', () => {
-    const ms = 1_893_456_000_000; // > 1e11 → ms
+  it('emits `expires` epochs raw (the engine performs the single ms→s normalization)', () => {
+    const ms = 1_893_456_000_000; // > 1e11 — parse emits it untouched
     const batch = parseJsonCookies(JSON.stringify([{ name: 'a', domain: 'example.com', expires: ms }]));
-    expect(batch.cookies[0]?.expirationDate).toBe(1_893_456_000);
+    expect(batch.cookies[0]?.expirationDate).toBe(1_893_456_000_000);
     expect(batch.cookies[0]?.session).toBe(false);
   });
 

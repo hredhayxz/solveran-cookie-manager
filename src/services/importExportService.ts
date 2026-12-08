@@ -1,5 +1,11 @@
 import type { CookieDraft, ScmCookie, ScmSameSite, TabContext } from './types';
-import { applyAutoFixes, bareDomain, normalizeDomainInput, validateCookieDraft } from './cookieService';
+import {
+  applyAutoFixes,
+  bareDomain,
+  canonicalizePath,
+  normalizeDomainInput,
+  validateCookieDraft,
+} from './cookieService';
 
 /**
  * Import/export for the three cookie formats Solveran supports:
@@ -39,9 +45,6 @@ export interface ImportOptions {
   /** Injectable clock for deterministic expiration tests. */
   nowMs?: number;
 }
-
-/** Values above this many "seconds" are epoch milliseconds (≈ year 5138). */
-const MS_EPOCH_THRESHOLD = 100_000_000_000;
 
 const NETSCAPE_HEADER = '# Netscape HTTP Cookie File';
 const HTTPONLY_PREFIX = '#HttpOnly_';
@@ -94,9 +97,10 @@ function looksLikeNetscapeRow(line: string): boolean {
   const domain = fields[0] ?? '';
   const flag = (fields[1] ?? '').toLowerCase();
   const expiration = fields[4] ?? '';
+  // Dot-less hostnames (localhost, 127.0.0.1) are legitimate; the remaining
+  // columns validate the row.
   return (
     domain.length > 0 &&
-    (domain.startsWith('.') || domain.includes('.')) &&
     (flag === 'true' || flag === 'false') &&
     (expiration === '*' || /^\d+$/.test(expiration))
   );
@@ -104,18 +108,21 @@ function looksLikeNetscapeRow(line: string): boolean {
 
 /** Format auto-detection. Empty/whitespace-only and unrecognizable → 'unknown'. */
 export function detectFormat(text: string): ImportFormat {
-  const trimmed = text.trim();
-  if (trimmed === '') return 'unknown';
-  if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
+  // Leading whitespace is padding; TRAILING whitespace is data — a Netscape
+  // file legitimately ends with a tab when the last value is empty, and a
+  // whole-text trim() would eat that field (silently un-detecting the file).
+  const trimmedStart = text.trimStart();
+  if (trimmedStart.trim() === '') return 'unknown';
+  if (trimmedStart.startsWith('[') || trimmedStart.startsWith('{')) {
     // Only classify as JSON when the WHOLE text parses — '[garbage' is not JSON.
     try {
-      JSON.parse(trimmed);
+      JSON.parse(trimmedStart);
       return 'json';
     } catch {
       return 'unknown';
     }
   }
-  for (const raw of trimmed.split(/\r?\n/)) {
+  for (const raw of text.split(/\r?\n/)) {
     const line = trimNetscapeLine(raw);
     if (isBlankNetscapeLine(line)) continue;
     if (line.startsWith('#')) {
@@ -207,7 +214,15 @@ function parseJsonItems(text: string): ParseResult {
     }
     const raw = value as RawJsonCookie;
 
-    if (typeof raw.name !== 'string' || raw.name === '') {
+    if (raw.name === undefined || raw.name === null) {
+      errors.push({ index, message: 'Cookie name is required.' });
+      continue;
+    }
+    if (typeof raw.name !== 'string') {
+      errors.push({ index, message: 'Cookie name must be a string.' });
+      continue;
+    }
+    if (raw.name === '') {
       errors.push({ index, message: 'Cookie name is required.' });
       continue;
     }
@@ -250,8 +265,9 @@ function parseJsonItems(text: string): ParseResult {
       continue;
     }
 
-    // Expiration: expirationDate/expiration are epoch seconds; `expires` is
-    // epoch milliseconds. Any value above the threshold is treated as ms.
+    // Expiration: all three aliases (expirationDate/expiration/expires) are
+    // emitted RAW — the engine (validateCookieDraft/applyAutoFixes) performs
+    // the single >1e11 ms→s normalization, so nothing is ever divided twice.
     let expirationDate: number | undefined;
     const rawExpiration =
       raw.expirationDate !== undefined && raw.expirationDate !== null
@@ -264,10 +280,12 @@ function parseJsonItems(text: string): ParseResult {
         errors.push({ index, message: 'Expiration date must be a finite number.' });
         continue;
       }
-      expirationDate =
-        rawExpiration > MS_EPOCH_THRESHOLD ? Math.round(rawExpiration / 1000) : rawExpiration;
+      expirationDate = rawExpiration;
     }
-    const session = raw.session === true || expirationDate === undefined;
+    // Only DEFAULT to session when the field is absent: an explicit
+    // session:false with no resolvable date stays persistent so the engine's
+    // "Persistent cookies need an expiration date" error fires.
+    const session = raw.session === true ? true : raw.session === false ? false : expirationDate === undefined;
     if (session) expirationDate = undefined;
 
     items.push({
@@ -312,22 +330,22 @@ function parseNetscapeItems(text: string): ParseResult {
       continue; // plain comment line
     }
 
-    // Tabs are the canonical delimiter; fall back to whitespace runs. With
-    // tab delimiters the row must be exactly 7 fields (a value cannot contain
-    // a tab); with space delimiters everything after the 6th separator is the
-    // value (it may contain spaces).
+    // Tabs are the canonical delimiter and tab rows are STRICT: exactly 7
+    // fields, no whitespace rescue (a tab row with <7 fields re-split on
+    // whitespace silently shifts every column). The whitespace fallback
+    // applies only to lines that contain no tab at all; with space delimiters
+    // everything after the 6th separator is the value (it may contain spaces).
     let fields = line.split('\t');
     let value = '';
-    if (fields.length > 7) {
+    if (fields.length === 7) {
+      value = fields[6] ?? '';
+    } else if (line.includes('\t')) {
       errors.push({
         index: lineNumber,
         line: lineNumber,
-        message: `Expected 7 tab-separated fields, got ${fields.length}.`,
+        message: `Expected 7 fields, got ${fields.length}.`,
       });
       continue;
-    }
-    if (fields.length === 7) {
-      value = fields[6] ?? '';
     } else {
       fields = line.split(/\s+/);
       if (fields.length < 7) {
@@ -372,9 +390,9 @@ function parseNetscapeItems(text: string): ParseResult {
       });
       continue;
     }
-    const isSession = expirationRaw === '*' || expirationRaw === '0';
+    let session = expirationRaw === '*';
     let expirationDate: number | undefined;
-    if (!isSession) {
+    if (!session) {
       if (!/^\d+$/.test(expirationRaw)) {
         errors.push({
           index: lineNumber,
@@ -384,7 +402,23 @@ function parseNetscapeItems(text: string): ParseResult {
         continue;
       }
       const seconds = Number(expirationRaw);
-      expirationDate = seconds > MS_EPOCH_THRESHOLD ? Math.round(seconds / 1000) : seconds;
+      // A 400-digit epoch overflows to Infinity — reject it like any other
+      // non-numeric garbage instead of leaking it into the cookie.
+      if (!Number.isFinite(seconds)) {
+        errors.push({
+          index: lineNumber,
+          line: lineNumber,
+          message: `Expiration must be epoch seconds, "*" or "0", got "${expirationRaw}".`,
+        });
+        continue;
+      }
+      // Zero-padded spellings ("00", "000") are session cookies too.
+      if (seconds === 0) {
+        session = true;
+      } else {
+        // Emitted raw: the engine performs the single ms→s normalization.
+        expirationDate = seconds;
+      }
     }
 
     const normalized = normalizeDomainInput(domainRaw);
@@ -406,7 +440,7 @@ function parseNetscapeItems(text: string): ParseResult {
         hostOnly,
         httpOnly,
         secure: NETSCAPE_TRUE.test(secureRaw),
-        session: isSession,
+        session,
         sameSite: 'unspecified',
         storeId: '0',
       },
@@ -428,9 +462,6 @@ function parseHeaderItems(text: string, nowMs: number): ParseResult {
   const warnings: string[] = [];
   const items: ParsedItem[] = [];
 
-  const body = text.trim().replace(/^cookie\s*:/i, '').trim();
-  const segments = body.split(';');
-
   interface PendingPair {
     index: number;
     name: string;
@@ -443,125 +474,138 @@ function parseHeaderItems(text: string, nowMs: number): ParseResult {
     expiresSeconds?: number;
     maxAge?: number;
   }
-  const pairs: PendingPair[] = [];
-  const last = (): PendingPair | null => pairs[pairs.length - 1] ?? null;
 
-  for (const rawSegment of segments) {
-    const segment = rawSegment.trim();
-    if (segment === '') continue; // trailing/extra semicolons
+  /** Attribute names that carry a value ("Path=/admin"). Bare tokens (Secure) are handled inline. */
+  const VALUE_ATTRIBUTES = new Set(['samesite', 'domain', 'path', 'expires', 'max-age']);
 
-    const eq = segment.indexOf('=');
-    const namePart = (eq === -1 ? segment : segment.slice(0, eq)).trim();
-    const lowerName = namePart.toLowerCase();
-    const previous = last();
+  // Multi-line pastes parse line-by-line: each line gets its own pair scope
+  // (attributes bind within their line), and a per-line "Cookie:" prefix is
+  // stripped before parsing.
+  const lines = text.split(/\r?\n/);
+  let itemCounter = 0;
 
-    if (eq === -1) {
-      // Bare token: an attribute for the preceding pair, or an error.
-      if (lowerName === 'secure') {
-        if (previous) previous.secure = true;
-        else
+  for (const rawLine of lines) {
+    const body = rawLine.trim().replace(/^cookie\s*:/i, '').trim();
+    if (body === '') continue;
+
+    const pairs: PendingPair[] = [];
+    const last = (): PendingPair | null => pairs[pairs.length - 1] ?? null;
+
+    for (const rawSegment of body.split(';')) {
+      const segment = rawSegment.trim();
+      if (segment === '') continue; // trailing/extra semicolons
+
+      const eq = segment.indexOf('=');
+      const namePart = (eq === -1 ? segment : segment.slice(0, eq)).trim();
+      const lowerName = namePart.toLowerCase();
+      const previous = last();
+
+      if (eq === -1) {
+        // Bare token: an attribute for the preceding pair, or an error.
+        if (lowerName === 'secure') {
+          if (previous) previous.secure = true;
+          else
+            errors.push({
+              index: pairs.length + itemCounter,
+              message: 'Attribute "Secure" has no preceding cookie.',
+            });
+        } else if (lowerName === 'httponly') {
+          if (previous) previous.httpOnly = true;
+          else
+            errors.push({
+              index: pairs.length + itemCounter,
+              message: 'Attribute "HttpOnly" has no preceding cookie.',
+            });
+        } else {
           errors.push({
-            index: pairs.length,
-            message: 'Attribute "Secure" has no preceding cookie.',
+            index: previous ? previous.index : pairs.length + itemCounter,
+            message: `Unrecognized attribute "${segment}".`,
           });
-      } else if (lowerName === 'httponly') {
-        if (previous) previous.httpOnly = true;
-        else
-          errors.push({
-            index: pairs.length,
-            message: 'Attribute "HttpOnly" has no preceding cookie.',
-          });
-      } else {
-        // Either no pair yet, or the attribute targets the preceding pair.
-        errors.push({
-          index: previous ? previous.index : pairs.length,
-          message: `Unrecognized attribute "${segment}".`,
-        });
+        }
+        continue;
       }
-      continue;
-    }
 
-    const valuePart = segment.slice(eq + 1).trim();
-    if (lowerName === 'samesite') {
-      if (previous) previous.sameSite = normalizeSameSite(valuePart);
-      else errors.push({ index: pairs.length, message: 'SameSite attribute has no preceding cookie.' });
-    } else if (lowerName === 'domain') {
-      if (previous) previous.domain = valuePart;
-      else errors.push({ index: pairs.length, message: 'Domain attribute has no preceding cookie.' });
-    } else if (lowerName === 'path') {
-      if (previous) previous.path = valuePart;
-      else errors.push({ index: pairs.length, message: 'Path attribute has no preceding cookie.' });
-    } else if (lowerName === 'expires') {
-      if (!previous) {
-        errors.push({ index: pairs.length, message: 'Expires attribute has no preceding cookie.' });
+      const valuePart = segment.slice(eq + 1).trim();
+      // "="-form attributes bind to the preceding pair when one exists; with
+      // no preceding pair they are an ordinary cookie ("domain=example.com"
+      // as the first segment is a cookie literally named "domain").
+      const isValueAttribute = VALUE_ATTRIBUTES.has(lowerName);
+      if (isValueAttribute && previous) {
+        if (lowerName === 'samesite') {
+          previous.sameSite = normalizeSameSite(valuePart);
+        } else if (lowerName === 'domain') {
+          previous.domain = valuePart;
+        } else if (lowerName === 'path') {
+          previous.path = valuePart;
+        } else if (lowerName === 'expires') {
+          const seconds = parseExpiresDate(valuePart);
+          if (seconds === null) {
+            warnings.push(
+              `"${previous.name}": unparseable Expires date "${valuePart}" — imported as a session cookie.`,
+            );
+          } else {
+            previous.expiresSeconds = seconds;
+          }
+        } else {
+          if (!/^\d+$/.test(valuePart) || Number(valuePart) <= 0) {
+            errors.push({
+              index: previous.index,
+              message: `Max-Age must be a positive integer, got "${valuePart}".`,
+            });
+          } else {
+            previous.maxAge = Number(valuePart);
+          }
+        }
         continue;
       }
-      const seconds = parseExpiresDate(valuePart);
-      if (seconds === null) {
-        warnings.push(
-          `"${previous.name}": unparseable Expires date "${valuePart}" — imported as a session cookie.`,
-        );
-      } else {
-        previous.expiresSeconds = seconds;
-      }
-    } else if (lowerName === 'max-age') {
-      if (!previous) {
-        errors.push({ index: pairs.length, message: 'Max-Age attribute has no preceding cookie.' });
+
+      if (namePart === '') {
+        errors.push({ index: pairs.length + itemCounter, message: 'Cookie name is required.' });
         continue;
       }
-      if (!/^-?\d+$/.test(valuePart) || Number(valuePart) <= 0) {
-        errors.push({
-          index: previous.index,
-          message: `Max-Age must be a positive integer, got "${valuePart}".`,
-        });
-        continue;
-      }
-      previous.maxAge = Number(valuePart);
-    } else if (namePart === '') {
-      errors.push({ index: pairs.length, message: 'Cookie name is required.' });
-    } else {
       pairs.push({
-        index: pairs.length,
+        index: itemCounter + pairs.length,
         name: namePart,
         value: valuePart,
         secure: false,
         httpOnly: false,
       });
     }
-  }
 
-  for (const pair of pairs) {
-    let expiresSeconds = pair.expiresSeconds;
-    if (pair.maxAge !== undefined) {
-      expiresSeconds = Math.floor(nowMs / 1000) + pair.maxAge;
-    }
-    let domain = '';
-    if (pair.domain !== undefined) {
-      const normalized = normalizeDomainInput(pair.domain);
-      if (normalized === null || normalized === '') {
-        errors.push({ index: pair.index, message: `Invalid Domain "${pair.domain}".` });
-        continue;
+    for (const pair of pairs) {
+      let expiresSeconds = pair.expiresSeconds;
+      if (pair.maxAge !== undefined) {
+        expiresSeconds = Math.floor(nowMs / 1000) + pair.maxAge;
       }
-      domain = `.${normalized}`;
+      let domain = '';
+      if (pair.domain !== undefined) {
+        const normalized = normalizeDomainInput(pair.domain);
+        if (normalized === null || normalized === '') {
+          errors.push({ index: pair.index, message: `Invalid Domain "${pair.domain}".` });
+          continue;
+        }
+        domain = `.${normalized}`;
+      }
+      items.push({
+        index: pair.index,
+        cookie: {
+          name: pair.name,
+          value: pair.value,
+          // Header pairs carry no domain unless `Domain=` was present; the UI
+          // assigns the active site's domain to these host-only cookies.
+          domain,
+          path: pair.path || '/',
+          expirationDate: expiresSeconds,
+          hostOnly: pair.domain === undefined,
+          httpOnly: pair.httpOnly,
+          secure: pair.secure,
+          session: expiresSeconds === undefined,
+          sameSite: pair.sameSite ?? 'unspecified',
+          storeId: '0',
+        },
+      });
     }
-    items.push({
-      index: pair.index,
-      cookie: {
-        name: pair.name,
-        value: pair.value,
-        // Header pairs carry no domain unless `Domain=` was present; the UI
-        // assigns the active site's domain to these host-only cookies.
-        domain,
-        path: pair.path ?? '/',
-        expirationDate: expiresSeconds,
-        hostOnly: pair.domain === undefined,
-        httpOnly: pair.httpOnly,
-        secure: pair.secure,
-        session: expiresSeconds === undefined,
-        sameSite: pair.sameSite ?? 'unspecified',
-        storeId: '0',
-      },
-    });
+    itemCounter += pairs.length;
   }
 
   return { items, errors, warnings };
@@ -622,6 +666,10 @@ function applyImportFixes(cookie: ScmCookie): ScmCookie {
   const { draft: fixed } = applyAutoFixes(draft);
   return {
     ...cookie,
+    // Store the canonicalized path ('/a/../b' → '/b', '/café' → '/caf%C3%A9')
+    // exactly like saveCookie does — the engine's "Path will be canonicalized"
+    // warning is a promise, and imports must keep it.
+    path: canonicalizePath(cookie.path),
     secure: fixed.secure,
     session: cookie.session,
     expirationDate: cookie.session ? undefined : (fixed.expirationDate ?? undefined),
@@ -649,6 +697,12 @@ export function importCookies(text: string, options: ImportOptions = {}): Import
       } catch (err) {
         errors.push({ index: 0, message: `Invalid JSON: ${errorMessage(err)}` });
       }
+    }
+    // Non-empty unrecognized input is never silent: say why nothing imported.
+    if (trimmed !== '') {
+      warnings.push(
+        'Could not detect the cookie format. Expected JSON, Netscape, or a cookie-header string.',
+      );
     }
     return { format, cookies, errors, warnings };
   }
@@ -697,9 +751,18 @@ export function importCookies(text: string, options: ImportOptions = {}): Import
 
 // ------------------------------------------------------------------ export
 
-/** Deterministic export order: domain, then path, then name (code-point). */
+/**
+ * Deterministic export order: domain, then path, then name (code-point).
+ * Site-unassigned cookies (domain '' — the header-import flow's output) sort
+ * LAST so their empty domain column can never become the first data row and
+ * break format detection for the whole file. Such rows still re-import as
+ * per-item errors ("Domain is required."), never silent loss: assign a
+ * domain before exporting them if the file must be re-importable.
+ */
 function sortedForExport(cookies: ScmCookie[]): ScmCookie[] {
   return [...cookies].sort((a, b) => {
+    if (a.domain === '' && b.domain !== '') return 1;
+    if (b.domain === '' && a.domain !== '') return -1;
     if (a.domain !== b.domain) return a.domain < b.domain ? -1 : 1;
     if (a.path !== b.path) return a.path < b.path ? -1 : 1;
     if (a.name !== b.name) return a.name < b.name ? -1 : 1;
@@ -729,13 +792,25 @@ export function exportJsonCookies(cookies: ScmCookie[]): string {
  * Netscape HTTP Cookie File (tab-separated, LF, trailing newline). The
  * format carries no sameSite information — everything round-trips as
  * 'unspecified'.
+ *
+ * Format-inherent lossy escaping: a tab, CR, or LF inside the value would
+ * corrupt the 7-column row, so the exporter percent-encodes exactly those
+ * three bytes (%09/%0D/%0A). The importer does NOT decode them — a re-import
+ * keeps the encoded spelling (documented caveat).
  */
 export function exportNetscapeCookies(cookies: ScmCookie[]): string {
   const rows = sortedForExport(cookies).map((c) => {
     const bare = bareDomain(c.domain);
     const domain = c.hostOnly ? bare : `.${bare}`;
     const flag = c.hostOnly ? 'FALSE' : 'TRUE';
-    const expiration = c.session || c.expirationDate === undefined ? '0' : String(c.expirationDate);
+    // Fractional epochs would fail the reader's /^\d+$/ gate (and detection's),
+    // silently classifying the whole file as 'unknown' — floor them.
+    const expiration =
+      c.session || c.expirationDate === undefined ? '0' : String(Math.floor(c.expirationDate));
+    const value = c.value
+      .replace(/\t/g, '%09')
+      .replace(/\r/g, '%0D')
+      .replace(/\n/g, '%0A');
     const row = [
       domain,
       flag,
@@ -743,7 +818,7 @@ export function exportNetscapeCookies(cookies: ScmCookie[]): string {
       c.secure ? 'TRUE' : 'FALSE',
       expiration,
       c.name,
-      c.value,
+      value,
     ].join('\t');
     return c.httpOnly ? `${HTTPONLY_PREFIX}${row}` : row;
   });

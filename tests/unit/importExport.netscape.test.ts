@@ -65,7 +65,7 @@ describe('parseNetscapeCookies: line errors carry line numbers', () => {
   it('errors on more than 7 tab-separated fields (values cannot contain tabs)', () => {
     const batch = parseNetscapeCookies('example.com\tTRUE\t/\tFALSE\t0\tn\tv\textra\n');
     expect(batch.errors).toEqual([
-      { index: 1, line: 1, message: 'Expected 7 tab-separated fields, got 8.' },
+      { index: 1, line: 1, message: 'Expected 7 fields, got 8.' },
     ]);
   });
 

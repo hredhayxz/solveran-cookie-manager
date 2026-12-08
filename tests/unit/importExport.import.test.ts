@@ -5,14 +5,24 @@ const NOW_MS = 1_700_000_000_000; // 2023-11-14T22:13:20Z
 const FUTURE = 1_900_000_000;
 
 describe('importCookies: format routing', () => {
-  it('returns an empty batch for unrecognized input', () => {
+  it('warns on non-empty unrecognized input instead of returning a silent empty batch', () => {
     const batch = importCookies('this is not a cookie file', { nowMs: NOW_MS });
-    expect(batch).toEqual({ format: 'unknown', cookies: [], errors: [], warnings: [] });
+    expect(batch.format).toBe('unknown');
+    expect(batch.cookies).toEqual([]);
+    expect(batch.errors).toEqual([]);
+    expect(batch.warnings).toEqual([
+      'Could not detect the cookie format. Expected JSON, Netscape, or a cookie-header string.',
+    ]);
   });
 
-  it('returns an empty batch for empty input', () => {
-    expect(importCookies('', { nowMs: NOW_MS }).format).toBe('unknown');
-    expect(importCookies('   \n ', { nowMs: NOW_MS }).errors).toEqual([]);
+  it('returns an empty batch for empty input (still silent — there is nothing to report)', () => {
+    const empty = importCookies('', { nowMs: NOW_MS });
+    expect(empty.format).toBe('unknown');
+    expect(empty.errors).toEqual([]);
+    expect(empty.warnings).toEqual([]);
+    const blank = importCookies('   \n ', { nowMs: NOW_MS });
+    expect(blank.errors).toEqual([]);
+    expect(blank.warnings).toEqual([]);
   });
 
   it('reports corrupt JSON as an Invalid JSON error instead of silently ignoring it', () => {
@@ -20,6 +30,24 @@ describe('importCookies: format routing', () => {
     expect(batch.format).toBe('unknown');
     expect(batch.errors).toHaveLength(1);
     expect(batch.errors[0]?.message).toMatch(/Invalid JSON/);
+  });
+
+  it('imports a dot-less localhost Netscape row end to end (detection + engine)', () => {
+    // Regression for the detection gap: curl-style localhost rows were
+    // classified 'unknown' because the domain column needed a dot.
+    const batch = importCookies('localhost\tTRUE\t/\tFALSE\t1900000000\tname\tvalue\n', {
+      nowMs: NOW_MS,
+    });
+    expect(batch.format).toBe('netscape');
+    expect(batch.errors).toEqual([]);
+    expect(batch.cookies[0]).toMatchObject({
+      name: 'name',
+      value: 'value',
+      domain: 'localhost',
+      hostOnly: true,
+      session: false,
+      expirationDate: 1900000000,
+    });
   });
 
   it('routes each format through its parser with engine validation', () => {

@@ -64,8 +64,11 @@ describe('detectFormat: Netscape', () => {
     expect(detectFormat('example.com\tMAYBE\t/\tFALSE\t0\tn\tv')).toBe('unknown');
   });
 
-  it('rejects rows whose first field is not a domain', () => {
-    expect(detectFormat('nodomain\tTRUE\t/\tFALSE\t0\tn\tv')).toBe('unknown');
+  it('accepts dot-less hostnames (localhost, curl exports) when the columns validate', () => {
+    // A leading dot or any dot is no longer required: 'nodomain' is a valid
+    // (if unusual) host, and the flag/expiration columns validate the row.
+    expect(detectFormat('nodomain\tTRUE\t/\tFALSE\t0\tn\tv')).toBe('netscape');
+    expect(detectFormat('localhost\tTRUE\t/\tFALSE\t1700000000\tname\tvalue')).toBe('netscape');
   });
 });
 

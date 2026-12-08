@@ -89,7 +89,8 @@ export function cookieRequestUrl(cookie: Pick<ScmCookie, 'domain' | 'path' | 'se
  * reachable: a raw dot-segment or non-ASCII path would never path-match its
  * own canonicalized request URL, making the cookie invisible/undeletable.
  */
-function canonicalizePath(path: string): string {
+/** Exported for the import pipeline, which must canonicalize like saveCookie. */
+export function canonicalizePath(path: string): string {
   if (path === '' || path === '/') return '/';
   return new URL(`http://canonicalize.invalid${path}`).pathname;
 }
