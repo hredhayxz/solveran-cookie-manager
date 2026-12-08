@@ -44,9 +44,19 @@ export function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
-/** Parses a trusted static SVG string into a real SVG element. */
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+/**
+ * Parses a trusted static SVG string into a real SVG element in the SVG
+ * namespace (XML parsing without xmlns puts <svg> in the null namespace,
+ * which renders blank in real Chromium).
+ */
 export function svgNode(svg: string): Element {
-  return new DOMParser().parseFromString(svg, 'image/svg+xml').documentElement;
+  const withNs = svg.includes('xmlns=')
+    ? svg
+    : svg.replace('<svg', `<svg xmlns="${SVG_NS}"`);
+  const parsed = new DOMParser().parseFromString(withNs, 'image/svg+xml').documentElement;
+  return document.importNode(parsed, true);
 }
 
 /** ---------- Static, trusted inline SVGs ---------- */

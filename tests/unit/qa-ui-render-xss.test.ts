@@ -649,4 +649,19 @@ describe('rendering robustness', () => {
     rowByKey(keyOf('beta'))!.click();
     expect(document.querySelectorAll('form.scm-editor')).toHaveLength(1);
   });
+
+  it('every rendered SVG icon in the popup uses the real SVG XML namespace', async () => {
+    installChromeMock({
+      activeTabUrl: 'https://example.com/',
+      cookies: [{ domain: 'example.com', name: 'sid', value: 'abc', path: '/' }],
+    });
+    loadPopupFixture();
+    await boot();
+    const svgs = Array.from(document.querySelectorAll('svg'));
+    expect(svgs.length).toBeGreaterThanOrEqual(5); // brand + 3 theme icons + lock + chevron
+    for (const svg of svgs) {
+      expect(svg.namespaceURI).toBe('http://www.w3.org/2000/svg');
+      expect(svg.ownerDocument).toBe(document);
+    }
+  });
 });
