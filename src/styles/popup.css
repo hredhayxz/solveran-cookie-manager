@@ -1,0 +1,143 @@
+/*
+ * Solveran Cookie Manager — design tokens & base styles.
+ * Material Design 3 semantics tuned to Google Chrome's light/dark palettes.
+ * All component colors come from these CSS custom properties so light/dark
+ * themes switch with a single class on <html> (applied before first paint).
+ */
+
+@import 'tailwindcss';
+
+/* Class-based dark mode: the root element carries .theme-light / .theme-dark
+   (set synchronously by themeBoot.js, not by prefers-color-scheme alone). */
+@custom-variant dark (&:where(.theme-dark, .theme-dark *));
+
+/* ---------- Light theme (Google Chrome daylight palette) ---------- */
+:root,
+.theme-light {
+  color-scheme: light;
+  --scm-surface: #ffffff;
+  --scm-surface-container: #f8f9fa;
+  --scm-surface-container-high: #f1f3f4;
+  --scm-surface-container-highest: #e8eaed;
+  --scm-on-surface: #1f1f1f;
+  --scm-on-surface-variant: #5f6368;
+  --scm-primary: #0b57d0;
+  --scm-on-primary: #ffffff;
+  --scm-primary-container: #d3e3fd;
+  --scm-on-primary-container: #041e49;
+  --scm-border: #dadce0;
+  --scm-danger: #c5221f;
+  --scm-danger-container: #fce8e6;
+  --scm-success: #188038;
+  --scm-success-container: #e6f4ea;
+  --scm-warning: #b06000;
+  --scm-warning-container: #fef7e0;
+  --scm-scrim: rgba(32, 33, 36, 0.6);
+  --scm-elevation-1: 0 1px 2px rgba(60, 64, 67, 0.3), 0 1px 3px 1px rgba(60, 64, 67, 0.15);
+  --scm-elevation-2: 0 1px 3px rgba(60, 64, 67, 0.3), 0 4px 8px 3px rgba(60, 64, 67, 0.15);
+}
+
+/* ---------- Dark theme (Chrome DevTools / Material Dark palette) ---------- */
+.theme-dark {
+  color-scheme: dark;
+  --scm-surface: #1e1f20;
+  --scm-surface-container: #28292a;
+  --scm-surface-container-high: #2d2f31;
+  --scm-surface-container-highest: #35373a;
+  --scm-on-surface: #e3e3e3;
+  --scm-on-surface-variant: #9aa0a6;
+  --scm-primary: #a8c7fa;
+  --scm-on-primary: #062e6f;
+  --scm-primary-container: #004a77;
+  --scm-on-primary-container: #d3e3fd;
+  --scm-border: #444746;
+  --scm-danger: #f2b8b5;
+  --scm-danger-container: #8c1d18;
+  --scm-success: #6dd58c;
+  --scm-success-container: #003917;
+  --scm-warning: #fdd663;
+  --scm-warning-container: #4d2c00;
+  --scm-scrim: rgba(0, 0, 0, 0.7);
+  --scm-elevation-1: 0 1px 2px rgba(0, 0, 0, 0.6), 0 1px 3px 1px rgba(0, 0, 0, 0.4);
+  --scm-elevation-2: 0 1px 3px rgba(0, 0, 0, 0.6), 0 4px 8px 3px rgba(0, 0, 0, 0.4);
+}
+
+/* Map runtime-switchable tokens onto Tailwind utility names
+   (bg-surface, text-on-surface, border-hairline, …). */
+@theme inline {
+  --color-surface: var(--scm-surface);
+  --color-surface-container: var(--scm-surface-container);
+  --color-surface-high: var(--scm-surface-container-high);
+  --color-surface-highest: var(--scm-surface-container-highest);
+  --color-on-surface: var(--scm-on-surface);
+  --color-on-surface-variant: var(--scm-on-surface-variant);
+  --color-primary: var(--scm-primary);
+  --color-on-primary: var(--scm-on-primary);
+  --color-primary-container: var(--scm-primary-container);
+  --color-on-primary-container: var(--scm-on-primary-container);
+  --color-hairline: var(--scm-border);
+  --color-danger: var(--scm-danger);
+  --color-danger-container: var(--scm-danger-container);
+  --color-success: var(--scm-success);
+  --color-success-container: var(--scm-success-container);
+  --color-warning: var(--scm-warning);
+  --color-warning-container: var(--scm-warning-container);
+  --font-sans: Inter, Roboto, system-ui, -apple-system, 'Segoe UI', Arial, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+@layer base {
+  html,
+  body {
+    margin: 0;
+    padding: 0;
+  }
+
+  /* Fixed 420px popup width (Google-standard), adaptive height up to 540px.
+     Chrome sizes the popup to the content, so max-height + internal flex
+     scrolling keeps short content compact. */
+  body {
+    width: 420px;
+    max-height: 540px;
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.45;
+    background: var(--scm-surface);
+    color: var(--scm-on-surface);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  #app {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    max-height: 540px;
+  }
+
+  /* Custom thin scrollbars */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scm-border) transparent;
+  }
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  *::-webkit-scrollbar-thumb {
+    background: var(--scm-border);
+    border-radius: 8px;
+  }
+  *::-webkit-scrollbar-thumb:hover {
+    background: var(--scm-on-surface-variant);
+  }
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  /* High-visibility keyboard focus */
+  :focus-visible {
+    outline: 2px solid var(--scm-primary);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+}
