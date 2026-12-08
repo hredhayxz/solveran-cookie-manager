@@ -92,7 +92,7 @@ For development iterations, run `npm run dev` (watch build) and click the reload
 
 ## Testing
 
-Run with `npm test` — **755 tests across 34 suites, all green** (also verified under `vitest --sequence.shuffle` for order independence). Suites:
+Run with `npm test` — **858 tests across 37 suites, all green** (also verified under `vitest --sequence.shuffle` for order independence). Suites:
 
 - `toolchain.test.ts` — manifest structure, permissions, CSP, icon pixel integrity (alpha/RGB decoded from the actual PNGs), zero-flash theme boot, design tokens
 - `build-config.test.ts` — multi-entry Vite configuration (node realm)
@@ -129,6 +129,9 @@ Run with `npm test` — **755 tests across 34 suites, all green** (also verified
 - `ui-modals.test.ts` — export dialog (format radios, live preview, clipboard copy, Blob download with sanitized filenames), import dialog (paste/file sources, detect & preview summary, duplicate detection across domain spellings, overwrite/skip policy, error list with +K toggle, executor failure recovery), dialog a11y (focus trap, Esc, backdrop, focus restore)
 - `shortcuts.test.ts` — `/` search focus guards, Esc layering (modals defer to their own handler), Enter/Cmd+Enter editor submission rules
 - `e2e.flow.test.ts` — full lifecycle regression: add → edit → export (all formats) → clear → undo → import → lock → refusals → unlock, plus restricted-page inertness and shortcut wiring over the real skeleton
+- `qa-lock-attacks.test.ts` — adversarial domain-lock suite: read/write storage fault injection, concurrent toggle serialization, IDN punycode/unicode parity, corrupt storage normalization, external lock-change chrome sync
+- `qa-modal-attacks.test.ts` — adversarial modal suite: hidden-pane focus-trap exclusion, stacked-modal Escape/Tab ordering, autofocus on open, UTF-8 byte counts, BOM-prefixed inputs, stale-plan invalidation, store-aware duplicate detection, 1000-item and 10 MB pastes
+- `qa-shortcut-e2e-attacks.test.ts` — adversarial shortcut & E2E suite: Enter on editor buttons, Clear-All Undo lock gate, TTL expiry under open modals, rapid layer alternation, restricted-page guards
 
 ### Cookie engine semantics
 
