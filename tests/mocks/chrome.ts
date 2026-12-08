@@ -75,7 +75,7 @@ export interface SeedCookieOptions {
   httpOnly?: boolean;
   /** Epoch seconds; omit for a session cookie. */
   expirationDate?: number;
-  sameSite?: chrome.cookies.SameSiteStatus;
+  sameSite?: 'no_restriction' | 'lax' | 'strict' | 'unspecified';
   storeId?: string;
   hostOnly?: boolean;
 }
@@ -141,16 +141,19 @@ function pathMatches(cookiePath: string, urlPath: string): boolean {
   return cookiePath.endsWith('/') || urlPath.charAt(cookiePath.length) === '/';
 }
 
-function cookieMatchesHost(cookie: chrome.cookies.Cookie, host: string): boolean {
+function cookieMatchesHost(cookie: chrome.cookies.Cookie, rawHost: string): boolean {
+  // RFC 6265 §5.1.2: canonicalized host names drop a trailing dot.
+  const host = rawHost.replace(/\.+$/, '').toLowerCase();
   const domain = cookie.domain.toLowerCase();
-  if (cookie.hostOnly) return host === domain;
-  const bare = domain.replace(/^\./, '');
-  return host === bare || host.endsWith(domain);
+  const dottedDomain = domain.replace(/\.+$/, '');
+  if (cookie.hostOnly) return host === dottedDomain;
+  const bare = dottedDomain.replace(/^\./, '');
+  return host === bare || host.endsWith(dottedDomain);
 }
 
 function cookieMatchesDomainFilter(cookieDomain: string, filterDomain: string): boolean {
-  const filter = filterDomain.toLowerCase().replace(/^\./, '');
-  const own = cookieDomain.toLowerCase().replace(/^\./, '');
+  const filter = filterDomain.toLowerCase().replace(/^\./, '').replace(/\.+$/, '');
+  const own = cookieDomain.toLowerCase().replace(/^\./, '').replace(/\.+$/, '');
   return own === filter || own.endsWith(`.${filter}`);
 }
 
@@ -254,7 +257,9 @@ function setCookieImpl(details: chrome.cookies.SetDetails): Promise<chrome.cooki
   const effectivePath = details.path ?? defaultPathFor(u);
 
   // Chrome's cookie-prefix rules, enforced at set() time (IsCookiePrefixValid).
-  if (name.startsWith('__Host-')) {
+  // Prefixes match case-insensitively (base::CompareCase::INSENSITIVE_ASCII).
+  const nameLower = name.toLowerCase();
+  if (nameLower.startsWith('__host-')) {
     if (!urlIsCryptographic || !secure) {
       return Promise.reject(
         fail('__Host- cookies must be set over a cryptographic (https/wss) URL with the Secure flag'),
@@ -267,14 +272,15 @@ function setCookieImpl(details: chrome.cookies.SetDetails): Promise<chrome.cooki
       return Promise.reject(fail('__Host- cookies must not specify a Domain'));
     }
   }
-  if (name.startsWith('__Secure-') && (!urlIsCryptographic || !secure)) {
+  if (nameLower.startsWith('__secure-') && (!urlIsCryptographic || !secure)) {
     return Promise.reject(
       fail('__Secure- cookies must be set over a cryptographic (https/wss) URL with the Secure flag'),
     );
   }
 
   // Domain resolution: explicit domain → domain cookie; otherwise host-only.
-  const host = u.hostname.toLowerCase();
+  // (Trailing dots canonicalize away per RFC 6265 §5.1.2.)
+  const host = u.hostname.toLowerCase().replace(/\.+$/, '');
   let domain: string;
   let hostOnly: boolean;
   if (details.domain !== undefined) {
