@@ -9,7 +9,7 @@ A lightweight, ultra-fast, privacy-first **Manifest V3** browser extension for i
 - [x] Vitest + JSDOM harness with a full in-memory `chrome.*` API mock
 - [x] Zero-flash theme boot (theme class applied to `<html>` before first paint)
 - [x] Cookie engine: URL/domain resolution, `__Host-`/`__Secure-`/`SameSite` enforcement, undo snapshots
-- [ ] Import/export parsers: JSON (EditThisCookie-compatible), Netscape, cookie-header; auto-detection
+- [x] Import/export parsers: JSON (EditThisCookie-compatible), Netscape, cookie-header; auto-detection
 - [ ] Google-standard popup UI: 420px layout, light/dark/system themes, search, inline cookie editor
 - [ ] Import/export modals, domain lock, keyboard shortcuts, E2E regression suite
 
@@ -26,7 +26,8 @@ A lightweight, ultra-fast, privacy-first **Manifest V3** browser extension for i
 │   ├── services/               # Cookie core engine (pure logic, no DOM)
 │   │   ├── types.ts            # ScmCookie, TabContext, CookieDraft, ServiceResult
 │   │   ├── tabContext.ts       # URL/domain resolution + restricted-page classification
-│   │   └── cookieService.ts    # List/validate/save/delete + UndoBuffer + value previews
+│   │   ├── cookieService.ts    # List/validate/save/delete + UndoBuffer + value previews
+│   │   └── importExportService.ts  # JSON/Netscape/header parsers + exports + auto-detection
 │   ├── styles/popup.css        # Design tokens (light/dark) + Tailwind v4 mapping
 │   └── popup/main.ts           # Popup entry point
 ├── scripts/generate-icons.mjs  # Dependency-free PNG icon generator
@@ -67,7 +68,7 @@ npm run icons        # regenerate brand icons
 
 ## Testing
 
-Run with `npm test` — **341 tests across 11 suites, all green** (also verified under `vitest --sequence.shuffle` for order independence). Suites:
+Run with `npm test` — **575 tests across 21 suites, all green** (also verified under `vitest --sequence.shuffle` for order independence). Suites:
 
 - `toolchain.test.ts` — manifest structure, permissions, CSP, icon pixel integrity (alpha/RGB decoded from the actual PNGs), zero-flash theme boot, design tokens
 - `build-config.test.ts` — multi-entry Vite configuration (node realm)
@@ -80,6 +81,16 @@ Run with `npm test` — **341 tests across 11 suites, all green** (also verified
 - `qa-domain-protocol.test.ts` — domain/protocol attacks: IPv6 literals, userinfo URLs, IDN convergence (unicode ↔ punycode), trailing-dot canonicalization, multi-window ambiguity
 - `qa-undo-crash.test.ts` — undo/crash attacks: cross-store restore, partial API failures, TTL boundaries, 300-cookie scale, verification-read fault injection
 - `qa-engine-audit.test.ts` — adversarial audit pins for every hardened behavior (path canonicalization, store-scoped deletes, IDN saves, stale-read prevention)
+- `importExport.detect.test.ts` — format auto-detection boundaries (JSON vs Netscape vs header vs unknown, corrupted JSON)
+- `importExport.json.test.ts` — EditThisCookie-compatible parsing: per-item errors, url/domain derivation, sameSite/expiry normalization, partial batches
+- `importExport.netscape.test.ts` — Netscape rows: `#HttpOnly_`, tab/space delimiters, column-count and field errors with line numbers
+- `importExport.header.test.ts` — request-header pairs and attributes (Secure/HttpOnly/SameSite/Domain/Path/Expires/Max-Age)
+- `importExport.import.test.ts` — end-to-end import: expired rejection, SameSite auto-upgrade, ms normalization, partial batches
+- `importExport.roundtrip.test.ts` — byte-identical `export → import → export` cycles for JSON and Netscape, pair-preserving header cycles
+- `qa-ie-json-attacks.test.ts` — JSON adversarial: prototype pollution, wrong-typed fields, epoch thresholds, duplicate keys, url/domain derivation edges
+- `qa-ie-netscape-header-attacks.test.ts` — Netscape/header adversarial: CRLF tricks, field-count attacks, numeric overflow, attribute binding, multi-line pastes
+- `qa-ie-reviewer-audit.test.ts` — reviewer audit: single ms-normalization contract, fractional-epoch export flooring, path-canonicalization guarantees
+- `qa-ie-roundtrip-crash.test.ts` — export/import corruption paths: domain-unassigned cookies, control characters, 1000-cookie batches, detection cliffs
 
 ### Cookie engine semantics
 
@@ -91,6 +102,25 @@ Run with `npm test` — **341 tests across 11 suites, all green** (also verified
 - **Size budget**: Chrome counts name + value together (RFC 6265 §6.1) — the combined total is warned at over 4096 UTF-8 bytes.
 - **Domains are canonicalized**: user-typed domains are punycoded (IDN → `xn--…`), trailing dots are stripped (RFC 6265 §5.1.2), and host-only vs domain cookies are preserved on restore.
 - **Value previews**: one-click JSON pretty-print and URL-decode previews; malformed percent-encoding, JSON scalars, and non-JSON values return `null` instead of throwing.
+
+### Import/export formats
+
+All three formats are parsed locally with format **auto-detection** (JSON that fails to parse is reported as an error, not silently ignored):
+
+- **JSON** — EditThisCookie/CookieManager-compatible arrays (a single object also works; `[]` is valid). Items may specify a `url` (domain/path/secure are derived) or a `domain`. `expires` (milliseconds) and `expirationDate`/`expiration` (seconds) are both accepted and normalized; unknown `sameSite` spellings map to the API values or fall back to `unspecified`.
+- **Netscape** — the classic `# Netscape HTTP Cookie File` format, with or without the header. Tab- or space-separated 7-column rows, `#HttpOnly_` prefixes honored, `0`/`*` expirations become session cookies. Errors are reported per line with the 1-based line number; values may contain spaces.
+- **Header** — request-header strings (`k=v; k2=v2`, optional `Cookie:` prefix) with `Secure`, `HttpOnly`, `SameSite=…`, `Domain=…`, `Path=…`, `Expires=…`, and `Max-Age=…` attributes applied to the preceding pair. Exports intentionally omit attributes (a Cookie request header cannot carry them); header imports without a `Domain` produce host-only cookies that the UI assigns to the active site.
+
+**Partial-batch semantics**: every item is validated through the engine independently — valid items import even when others fail, and each problem is reported with its original item index (and line number for Netscape). **Expired cookies are rejected** with a per-item error rather than imported. Exports are deterministic (sorted by domain, then path, then name, with site-unassigned `domain: ''` rows last) and round-trip byte-identically through JSON and Netscape.
+
+**Epoch normalization happens exactly once**: parsers emit raw values, and the engine's `>10¹¹` heuristic performs the single millisecond→second normalization on import.
+
+**Format caveats** (format-inherent, documented rather than hidden):
+
+- **Netscape** cannot carry `sameSite` (re-exports converge to `unspecified`), drops leading/trailing value whitespace padding, and cannot represent tab/newline/CR in a value — the exporter percent-encodes exactly those three bytes (`%09`/`%0A`/`%0D`) and the importer does **not** decode them. Fractional epoch seconds are floored on export.
+- **Header** import/export trims value whitespace; a `;` inside a value splits pairs (the engine warns on such values at save time); `sameSite` is not representable (re-exports use `unspecified`). `=`-form attribute spellings (`Path=`, `Domain=`, …) bind to the **preceding** pair — a cookie literally named `domain` only parses as the first segment.
+- **Site-unassigned cookies** (header imports without a `Domain`, `domain: ''`) must get their domain assigned before export is useful: their rows re-import as per-item errors ("Domain is required."), never silent loss — and they sort last so they cannot poison format detection for the rest of a file.
+- **Error indices** in import batches are 0-based item indices; Netscape errors additionally carry the 1-based `line` number.
 
 ## Privacy
 
