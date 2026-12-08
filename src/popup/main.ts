@@ -592,10 +592,12 @@ function render(controller: PopupController): void {
   renderCookieList(dom.cookieList, store.get(), editorCallbacks(controller));
 }
 
-// One ThemeManager and storage listener per popup document; a fresh boot
-// disposes the previous instances so stale listeners can never repaint.
+// One ThemeManager, storage listener, and shortcut listener per popup
+// document; a fresh boot disposes the previous instances so stale listeners
+// can never repaint or fire on old controllers.
 let activeThemeManager: ThemeManager | null = null;
 let removeStorageListener: (() => void) | null = null;
+let detachShortcuts: (() => void) | null = null;
 
 export async function boot(): Promise<void> {
   const dom = grabElements();
@@ -609,6 +611,8 @@ export async function boot(): Promise<void> {
   activeThemeManager?.dispose();
   removeStorageListener?.();
   removeStorageListener = null;
+  detachShortcuts?.();
+  detachShortcuts = null;
   const theme = new ThemeManager();
   activeThemeManager = theme;
 
@@ -651,7 +655,7 @@ export async function boot(): Promise<void> {
     render(controller);
   });
 
-  attachShortcuts(document, {
+  detachShortcuts = attachShortcuts(document, {
     focusSearch: () => dom.searchInput.focus(),
     isModalOpen,
     closeTopLayer: () => {
