@@ -4,4 +4,6 @@ release/
 coverage/
 .vite/
 *.log
+*.crx
+*.pem
 .DS_Store
