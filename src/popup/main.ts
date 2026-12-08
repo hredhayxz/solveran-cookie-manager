@@ -9,6 +9,7 @@ import {
   UNDO_TTL_MS,
 } from '@/services/cookieService';
 import {
+  DOMAIN_LOCK_STORAGE_KEY,
   getLockState,
   isDomainLocked,
   toggleDomainLock,
@@ -254,13 +255,34 @@ function renderLockButton(controller: PopupController): void {
     : `Lock ${domain} against cookie changes`;
 }
 
+async function syncLockState(controller: PopupController): Promise<void> {
+  const ctx = controller.store.get().ctx;
+  controller.lockState = await getLockState();
+  const lockedForSite =
+    ctx?.kind === 'ok' &&
+    controller.lockState.enabled &&
+    controller.lockState.domains.includes(ctx.domain);
+  if (controller.store.get().lockedForSite !== lockedForSite) {
+    controller.store.set({ lockedForSite });
+  } else {
+    renderLockButton(controller);
+  }
+}
+
 async function onToggleLock(controller: PopupController): Promise<void> {
   const { store } = controller;
   const ctx = store.get().ctx;
   if (ctx?.kind !== 'ok') return;
+  const wasLocked = isSiteLocked(controller);
   const next = await toggleDomainLock(ctx.domain);
   controller.lockState = next;
   const locked = next.enabled && next.domains.includes(ctx.domain);
+  if (locked === wasLocked) {
+    // Storage write (or pre-write read) failed — never announce the opposite action.
+    showSnackbar(controller, `Could not update lock for ${ctx.domain}`);
+    renderLockButton(controller);
+    return;
+  }
   if (locked) {
     // Locking a site collapses any open editor and the create drawer.
     clearEditorDraft();
@@ -458,6 +480,7 @@ async function onClearAll(controller: PopupController): Promise<void> {
   const ctx = store.get().ctx;
   if (ctx === null || ctx.kind === 'restricted') return;
   if (await isDomainLocked(ctx.domain)) {
+    await syncLockState(controller);
     showSnackbar(controller, `${ctx.domain} is locked — unlock to clear cookies`);
     return;
   }
@@ -481,6 +504,10 @@ async function onClearAll(controller: PopupController): Promise<void> {
     controller,
     `Cleared ${removed} cookie${removed === 1 ? '' : 's'}`,
     async () => {
+      if (await isDomainLocked(ctx.domain)) {
+        await syncLockState(controller);
+        return { success: false, error: `${ctx.domain} is locked — unlock to restore cookies` };
+      }
       const undone = await undoBuffer.undo();
       if (undone.success) clearEditorDraft();
       return undone;
@@ -502,6 +529,7 @@ function editorCallbacks(controller: PopupController): EditorCallbacks {
       const targetDomain =
         draft.hostOnly || draft.domain.trim() === '' ? ctx.domain : bareDomain(draft.domain).toLowerCase();
       if (await isDomainLocked(targetDomain)) {
+        await syncLockState(controller);
         showSnackbar(controller, `${targetDomain} is locked — unlock to save cookies`);
         return;
       }
@@ -534,6 +562,7 @@ function editorCallbacks(controller: PopupController): EditorCallbacks {
           ? ctx.domain
           : bareDomain(cookie.domain).toLowerCase();
         if (await isDomainLocked(targetDomain)) {
+          await syncLockState(controller);
           showSnackbar(controller, `${targetDomain} is locked — unlock to delete cookies`);
           return;
         }
@@ -563,9 +592,10 @@ function render(controller: PopupController): void {
   renderCookieList(dom.cookieList, store.get(), editorCallbacks(controller));
 }
 
-// One ThemeManager per popup document; a fresh boot disposes the previous
-// instance so stale matchMedia listeners can never repaint.
+// One ThemeManager and storage listener per popup document; a fresh boot
+// disposes the previous instances so stale listeners can never repaint.
 let activeThemeManager: ThemeManager | null = null;
+let removeStorageListener: (() => void) | null = null;
 
 export async function boot(): Promise<void> {
   const dom = grabElements();
@@ -577,8 +607,25 @@ export async function boot(): Promise<void> {
   };
 
   activeThemeManager?.dispose();
+  removeStorageListener?.();
+  removeStorageListener = null;
   const theme = new ThemeManager();
   activeThemeManager = theme;
+
+  if (typeof chrome !== 'undefined' && chrome.storage?.onChanged?.addListener) {
+    const onStorageChanged = (
+      changes: Record<string, chrome.storage.StorageChange>,
+      areaName: string,
+    ): void => {
+      if (areaName === 'local' && DOMAIN_LOCK_STORAGE_KEY in changes) {
+        void syncLockState(controller);
+      }
+    };
+    chrome.storage.onChanged.addListener(onStorageChanged);
+    removeStorageListener = () => {
+      chrome.storage?.onChanged?.removeListener?.(onStorageChanged);
+    };
+  }
 
   // Theme first (class on <html>); the switcher re-renders on every change.
   const mode = await theme.init((newMode) => {

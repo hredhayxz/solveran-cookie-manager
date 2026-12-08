@@ -106,12 +106,18 @@ function looksLikeNetscapeRow(line: string): boolean {
   );
 }
 
+/** Strips a leading UTF-8 BOM if present. */
+function stripBom(text: string): string {
+  return text.startsWith('\uFEFF') ? text.slice(1) : text;
+}
+
 /** Format auto-detection. Empty/whitespace-only and unrecognizable → 'unknown'. */
 export function detectFormat(text: string): ImportFormat {
+  const clean = stripBom(text);
   // Leading whitespace is padding; TRAILING whitespace is data — a Netscape
   // file legitimately ends with a tab when the last value is empty, and a
   // whole-text trim() would eat that field (silently un-detecting the file).
-  const trimmedStart = text.trimStart();
+  const trimmedStart = clean.trimStart();
   if (trimmedStart.trim() === '') return 'unknown';
   if (trimmedStart.startsWith('[') || trimmedStart.startsWith('{')) {
     // Only classify as JSON when the WHOLE text parses — '[garbage' is not JSON.
@@ -122,7 +128,7 @@ export function detectFormat(text: string): ImportFormat {
       return 'unknown';
     }
   }
-  for (const raw of text.split(/\r?\n/)) {
+  for (const raw of clean.split(/\r?\n/)) {
     const line = trimNetscapeLine(raw);
     if (isBlankNetscapeLine(line)) continue;
     if (line.startsWith('#')) {
@@ -615,7 +621,7 @@ function parseHeaderItems(text: string, nowMs: number): ParseResult {
 
 /** Parses JSON input without engine validation (public single-format API). */
 export function parseJsonCookies(text: string): ImportBatch {
-  const parsed = parseJsonItems(text);
+  const parsed = parseJsonItems(stripBom(text));
   return {
     format: 'json',
     cookies: parsed.items.map((i) => i.cookie),
@@ -626,7 +632,7 @@ export function parseJsonCookies(text: string): ImportBatch {
 
 /** Parses Netscape input without engine validation (public single-format API). */
 export function parseNetscapeCookies(text: string): ImportBatch {
-  const parsed = parseNetscapeItems(text);
+  const parsed = parseNetscapeItems(stripBom(text));
   return {
     format: 'netscape',
     cookies: parsed.items.map((i) => i.cookie),
@@ -637,7 +643,7 @@ export function parseNetscapeCookies(text: string): ImportBatch {
 
 /** Parses header input without engine validation (public single-format API). */
 export function parseHeaderCookies(text: string, options: ImportOptions = {}): ImportBatch {
-  const parsed = parseHeaderItems(text, options.nowMs ?? Date.now());
+  const parsed = parseHeaderItems(stripBom(text), options.nowMs ?? Date.now());
   return {
     format: 'header',
     cookies: parsed.items.map((i) => i.cookie),
@@ -682,15 +688,16 @@ function applyImportFixes(cookie: ScmCookie): ScmCookie {
  * is reported with its original index (and line number for Netscape).
  */
 export function importCookies(text: string, options: ImportOptions = {}): ImportBatch {
+  const clean = stripBom(text);
   const nowMs = options.nowMs ?? Date.now();
-  const format = detectFormat(text);
+  const format = detectFormat(clean);
   const cookies: ScmCookie[] = [];
   const errors: ImportError[] = [];
   const warnings: string[] = [];
 
   if (format === 'unknown') {
     // Corrupt JSON deserves a precise error instead of a silent "unknown".
-    const trimmed = text.trim();
+    const trimmed = clean.trim();
     if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
       try {
         JSON.parse(trimmed);
@@ -709,10 +716,10 @@ export function importCookies(text: string, options: ImportOptions = {}): Import
 
   const parsed =
     format === 'json'
-      ? parseJsonItems(text)
+      ? parseJsonItems(clean)
       : format === 'netscape'
-        ? parseNetscapeItems(text)
-        : parseHeaderItems(text, nowMs);
+        ? parseNetscapeItems(clean)
+        : parseHeaderItems(clean, nowMs);
   errors.push(...parsed.errors);
   warnings.push(...parsed.warnings);
 

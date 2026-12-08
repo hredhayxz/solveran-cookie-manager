@@ -59,6 +59,9 @@ export function attachShortcuts(root: Document, handlers: ShortcutHandlers): () 
       if (form === null) return;
       if (target instanceof HTMLTextAreaElement && !meta) return; // newline in the value
       if (target instanceof HTMLSelectElement && !meta) return; // select keyboard navigation
+      if ((target instanceof HTMLButtonElement || target instanceof HTMLAnchorElement) && !meta) {
+        return; // let buttons/links (e.g. Cancel, Copy, Pretty) handle Enter natively
+      }
       event.preventDefault();
       handlers.submitEditor();
     }

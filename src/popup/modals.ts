@@ -1,5 +1,6 @@
 import {
   bareDomain,
+  byteLength,
 } from '@/services/cookieService';
 import {
   exportHeaderCookies,
@@ -28,6 +29,8 @@ export interface ModalHandle {
   card: HTMLElement;
   body: HTMLElement;
   actions: HTMLElement;
+  /** Moves focus to the first visible focusable control inside the dialog. */
+  focusFirst(): void;
   close(): void;
 }
 
@@ -37,13 +40,24 @@ export interface ModalOptions {
   onClose?(): void;
 }
 
-/** Live modal tokens — shortcuts defer to the modal layer while non-empty. */
-const openModals = new Set<symbol>();
+/** Live modal stack — topmost modal owns Esc/Tab; shortcuts defer while non-empty. */
+const openModals: symbol[] = [];
 let modalIdCounter = 0;
 
 /** True while any modal is open — shortcuts defer to the modal layer. */
 export function isModalOpen(): boolean {
-  return openModals.size > 0;
+  return openModals.length > 0;
+}
+
+function getFocusables(card: HTMLElement): HTMLElement[] {
+  // offsetParent is always null in JSDOM — check disabled, hidden, hidden ancestors, and tabIndex.
+  return Array.from(card.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
+    (n) =>
+      !n.hasAttribute('disabled') &&
+      !n.hasAttribute('hidden') &&
+      n.closest('[hidden]') === null &&
+      n.tabIndex >= 0,
+  );
 }
 
 export function openModal(host: HTMLElement, options: ModalOptions): ModalHandle {
@@ -61,7 +75,7 @@ export function openModal(host: HTMLElement, options: ModalOptions): ModalHandle
   card.append(title, body, actions);
   scrim.append(card);
   host.append(scrim);
-  openModals.add(token);
+  openModals.push(token);
 
   // Idempotent: Esc, backdrop, and the Close button can all race for it.
   let closed = false;
@@ -69,17 +83,20 @@ export function openModal(host: HTMLElement, options: ModalOptions): ModalHandle
     if (closed) return;
     closed = true;
     document.removeEventListener('keydown', onKeydown, true);
-    openModals.delete(token);
+    const idx = openModals.lastIndexOf(token);
+    if (idx !== -1) openModals.splice(idx, 1);
     scrim.remove();
     previouslyFocused?.focus();
     options.onClose?.();
   }
 
+  function focusFirst(): void {
+    const first = getFocusables(card)[0];
+    first?.focus();
+  }
+
   function trapTab(event: KeyboardEvent): void {
-    // offsetParent is always null in JSDOM — filter on disabled/hidden only.
-    const focusables = Array.from(card.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
-      (n) => !n.hasAttribute('disabled') && !n.hasAttribute('hidden'),
-    );
+    const focusables = getFocusables(card);
     if (focusables.length === 0) return;
     const first = focusables[0]!;
     const last = focusables[focusables.length - 1]!;
@@ -94,9 +111,11 @@ export function openModal(host: HTMLElement, options: ModalOptions): ModalHandle
   }
 
   function onKeydown(event: KeyboardEvent): void {
+    // Only the topmost modal owns keyboard events when modals are stacked.
+    if (openModals[openModals.length - 1] !== token) return;
     if (event.key === 'Escape') {
       event.preventDefault();
-      event.stopPropagation();
+      event.stopImmediatePropagation();
       close();
     } else if (event.key === 'Tab') {
       trapTab(event);
@@ -107,9 +126,8 @@ export function openModal(host: HTMLElement, options: ModalOptions): ModalHandle
     if (event.target === scrim) close();
   });
 
-  const firstControl = card.querySelector<HTMLElement>(FOCUSABLE);
-  firstControl?.focus();
-  return { root: scrim, card, body, actions, close };
+  focusFirst();
+  return { root: scrim, card, body, actions, focusFirst, close };
 }
 
 // ------------------------------------------------------------------ export
@@ -243,6 +261,7 @@ export function openExportModal(host: HTMLElement, options: ExportModalOptions):
   modal.card.querySelector('[data-modal-action="download"]')?.addEventListener('click', () => {
     downloadText();
   });
+  modal.focusFirst();
   return modal;
 }
 
@@ -278,13 +297,15 @@ export function buildImportPlan(
   nowMs?: number,
 ): ImportPlan {
   const batch: ImportBatch = importCookies(text, { ...(nowMs !== undefined ? { nowMs } : {}) });
+  const normalizedSite = bareDomain(siteDomain).trim().toLowerCase();
   const jarKeys = new Set(
-    jar.map((c) => `0|${bareDomain(c.domain).toLowerCase()}|${c.path}|${c.name}`),
+    jar.map((c) => `${c.storeId ?? '0'}|${bareDomain(c.domain).toLowerCase()}|${c.path}|${c.name}`),
   );
   const targets: ImportTarget[] = [];
   for (const cookie of batch.cookies) {
     const hostOnly = cookie.hostOnly || cookie.domain === '';
-    const effectiveDomain = hostOnly ? siteDomain : bareDomain(cookie.domain).toLowerCase();
+    const effectiveDomain =
+      cookie.domain === '' ? normalizedSite : bareDomain(cookie.domain).toLowerCase();
     const key = `0|${effectiveDomain}|${cookie.path}|${cookie.name}`;
     targets.push({
       duplicate: jarKeys.has(key),
@@ -382,10 +403,13 @@ export function openImportModal(host: HTMLElement, callbacks: ImportModalCallbac
     const reader = new FileReader();
     reader.onload = () => {
       text = typeof reader.result === 'string' ? reader.result : '';
-      fileStatus.textContent = `Loaded ${file.name} (${text.length} bytes)`;
+      fileStatus.textContent = `Loaded ${file.name} (${byteLength(text)} bytes)`;
+      invalidatePlan();
     };
     reader.onerror = () => {
+      text = '';
       fileStatus.textContent = 'Could not read the file.';
+      invalidatePlan();
     };
     reader.readAsText(file);
   });
@@ -399,6 +423,7 @@ export function openImportModal(host: HTMLElement, callbacks: ImportModalCallbac
     fileBtn.classList.toggle('scm-segment-btn-active', source === 'file');
     pasteBtn.setAttribute('aria-pressed', source === 'paste' ? 'true' : 'false');
     fileBtn.setAttribute('aria-pressed', source === 'file' ? 'true' : 'false');
+    invalidatePlan();
   }
   pasteBtn.addEventListener('click', () => setSource('paste'));
   fileBtn.addEventListener('click', () => setSource('file'));
@@ -483,18 +508,36 @@ export function openImportModal(host: HTMLElement, callbacks: ImportModalCallbac
     }
   }
 
+  function invalidatePlan(): void {
+    if (executing) return;
+    plan = null;
+    showAllErrors = false;
+    summary.textContent = '';
+    importBtn.disabled = true;
+    importBtn.textContent = 'Import';
+  }
+
+  pasteArea.addEventListener('input', () => {
+    invalidatePlan();
+  });
+
   detectBtn.addEventListener('click', () => {
     const source = currentText();
     if (source.trim() === '') {
       plan = null;
       summary.textContent = '';
       summary.append(el('div', { class: 'scm-validation-warning', children: ['Nothing to import yet.'] }));
-      importBtn.disabled = true;
+      if (!executing) {
+        importBtn.disabled = true;
+        importBtn.textContent = 'Import';
+      }
       return;
     }
     plan = buildImportPlan(source, callbacks.jar, callbacks.siteDomain);
-    importBtn.disabled = plan.ready === 0;
-    importBtn.textContent = plan.ready === 0 ? 'Import' : `Import ${plan.ready} cookies`;
+    if (!executing) {
+      importBtn.disabled = plan.ready === 0;
+      importBtn.textContent = plan.ready === 0 ? 'Import' : `Import ${plan.ready} cookies`;
+    }
     renderSummary();
   });
 
@@ -528,5 +571,6 @@ export function openImportModal(host: HTMLElement, callbacks: ImportModalCallbac
   });
 
   modal.card.querySelector('[data-modal-action="cancel"]')?.addEventListener('click', close);
+  modal.focusFirst();
   return modal;
 }
