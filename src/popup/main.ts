@@ -1,5 +1,6 @@
 import '@/styles/popup.css';
 import {
+  bareDomain,
   deleteAllForDomain,
   deleteCookie,
   listCookiesForTab,
@@ -7,11 +8,19 @@ import {
   UndoBuffer,
   UNDO_TTL_MS,
 } from '@/services/cookieService';
+import {
+  getLockState,
+  isDomainLocked,
+  toggleDomainLock,
+  type DomainLockState,
+} from '@/services/lockService';
 import { getActiveTabContext } from '@/services/tabContext';
 import type { CookieDraft, ScmCookie, ServiceResult } from '@/services/types';
 import {
   BRAND_ICON_SVG,
   EMPTY_COOKIES_SVG,
+  LOCK_CLOSED_SVG,
+  LOCK_OPEN_SVG,
   RESTRICTED_PAGE_SVG,
   THEME_DARK_SVG,
   THEME_LIGHT_SVG,
@@ -24,6 +33,15 @@ import { clearEditorDraft } from './editor';
 import { cookieKey, filterCookies, Store } from './store';
 import { ThemeManager, type ThemeMode } from './theme';
 import type { EditorCallbacks } from './editor';
+import {
+  isModalOpen,
+  openExportModal,
+  openImportModal,
+  type ImportConflictPolicy,
+  type ImportExecuteResult,
+  type ImportPlan,
+} from './modals';
+import { attachShortcuts } from './shortcuts';
 
 /**
  * Popup boot: wires the static skeleton (popup.html) to the engine. The
@@ -49,6 +67,7 @@ interface PopupElements {
   app: HTMLElement;
   domainChip: HTMLElement;
   countPill: HTMLElement;
+  lockBtn: HTMLButtonElement;
   searchInput: HTMLInputElement;
   themeSwitcher: HTMLElement;
   mainContent: HTMLElement;
@@ -56,6 +75,7 @@ interface PopupElements {
   emptyState: HTMLElement;
   actionbar: HTMLElement;
   snackbar: HTMLElement;
+  modalHost: HTMLElement;
 }
 
 function grabElements(): PopupElements {
@@ -63,6 +83,7 @@ function grabElements(): PopupElements {
   const app = document.querySelector<HTMLElement>('#app');
   const domainChip = document.querySelector<HTMLElement>('#domain-chip');
   const countPill = document.querySelector<HTMLElement>('#count-pill');
+  const lockBtn = document.querySelector<HTMLButtonElement>('#lock-btn');
   const searchInput = document.querySelector<HTMLInputElement>('#search-input');
   const themeSwitcher = document.querySelector<HTMLElement>('#theme-switcher');
   const mainContent = document.querySelector<HTMLElement>('#main-content');
@@ -70,27 +91,32 @@ function grabElements(): PopupElements {
   const emptyState = document.querySelector<HTMLElement>('#empty-state');
   const actionbar = document.querySelector<HTMLElement>('#actionbar');
   const snackbar = document.querySelector<HTMLElement>('#snackbar');
+  const modalHost = document.querySelector<HTMLElement>('#modal-host');
   if (
     missing(app) ||
     missing(domainChip) ||
     missing(countPill) ||
+    missing(lockBtn) ||
     missing(searchInput) ||
     missing(themeSwitcher) ||
     missing(mainContent) ||
     missing(cookieList) ||
     missing(emptyState) ||
     missing(actionbar) ||
-    missing(snackbar)
+    missing(snackbar) ||
+    missing(modalHost)
   ) {
     throw new Error('Popup skeleton is missing required elements — check popup.html');
   }
-  return { app, domainChip, countPill, searchInput, themeSwitcher, mainContent, cookieList, emptyState, actionbar, snackbar };
+  return { app, domainChip, countPill, lockBtn, searchInput, themeSwitcher, mainContent, cookieList, emptyState, actionbar, snackbar, modalHost };
 }
 
 interface PopupController {
   dom: PopupElements;
   store: Store;
   undoBuffer: UndoBuffer;
+  /** Persisted lock list; null until the first read resolves. */
+  lockState: DomainLockState | null;
 }
 
 let snackbarTimer = 0;
@@ -189,12 +215,62 @@ function renderHeader(controller: PopupController): void {
   } else {
     dom.domainChip.hidden = true;
   }
+  dom.domainChip.classList.toggle('scm-chip-locked', state.lockedForSite);
   const visible = filterCookies(state.cookies, state.query).length;
   dom.countPill.textContent = `${visible}`;
   dom.countPill.setAttribute(
     'aria-label',
     `${visible} cookie${visible === 1 ? '' : 's'}${state.query ? ' matching filter' : ''}`,
   );
+}
+
+// ------------------------------------------------------------- domain lock
+
+function isSiteLocked(controller: PopupController): boolean {
+  const { store, lockState } = controller;
+  const ctx = store.get().ctx;
+  if (ctx?.kind !== 'ok' || lockState === null) return false;
+  return lockState.enabled && lockState.domains.includes(ctx.domain);
+}
+
+function renderLockButton(controller: PopupController): void {
+  const { dom } = controller;
+  const ctx = controller.store.get().ctx;
+  const locked = isSiteLocked(controller);
+  const applicable = ctx?.kind === 'ok';
+  dom.lockBtn.hidden = !applicable;
+  if (!applicable) return;
+  const domain = ctx.domain;
+  dom.lockBtn.textContent = '';
+  dom.lockBtn.append(svgNode(locked ? LOCK_CLOSED_SVG : LOCK_OPEN_SVG));
+  dom.lockBtn.classList.toggle('scm-lock-btn-active', locked);
+  dom.lockBtn.setAttribute('aria-pressed', locked ? 'true' : 'false');
+  dom.lockBtn.setAttribute(
+    'aria-label',
+    locked ? `Domain lock: ${domain} is protected` : `Lock ${domain} against cookie changes`,
+  );
+  dom.lockBtn.title = locked
+    ? `${domain} is locked — click to unlock`
+    : `Lock ${domain} against cookie changes`;
+}
+
+async function onToggleLock(controller: PopupController): Promise<void> {
+  const { store } = controller;
+  const ctx = store.get().ctx;
+  if (ctx?.kind !== 'ok') return;
+  const next = await toggleDomainLock(ctx.domain);
+  controller.lockState = next;
+  const locked = next.enabled && next.domains.includes(ctx.domain);
+  if (locked) {
+    // Locking a site collapses any open editor and the create drawer.
+    clearEditorDraft();
+    store.set({ lockedForSite: true, expandedKey: '', creating: false });
+    showSnackbar(controller, `Locked ${ctx.domain}`);
+  } else {
+    store.set({ lockedForSite: false });
+    showSnackbar(controller, `Unlocked ${ctx.domain}`);
+  }
+  renderLockButton(controller);
 }
 
 function renderEmptyState(controller: PopupController): void {
@@ -288,6 +364,36 @@ function renderActionbar(controller: PopupController): void {
   addBtn.addEventListener('click', () => {
     store.set({ creating: !store.get().creating, expandedKey: '' });
   });
+  const exportBtn = el('button', {
+    class: 'scm-btn scm-btn-ghost',
+    attrs: { type: 'button', id: 'export-btn' },
+    children: ['Export'],
+  });
+  exportBtn.addEventListener('click', () => {
+    const ctx = store.get().ctx;
+    if (ctx?.kind !== 'ok') return;
+    openExportModal(controller.dom.modalHost, {
+      cookies: store.get().cookies,
+      siteDomain: ctx.domain,
+      onClose: () => {},
+    });
+  });
+  const importBtn = el('button', {
+    class: 'scm-btn scm-btn-ghost',
+    attrs: { type: 'button', id: 'import-btn' },
+    children: ['Import'],
+  });
+  importBtn.addEventListener('click', () => {
+    const ctx = store.get().ctx;
+    if (ctx?.kind !== 'ok') return;
+    openImportModal(controller.dom.modalHost, {
+      jar: store.get().cookies,
+      siteDomain: ctx.domain,
+      execute: (plan, policy) => executeImport(controller, plan, policy),
+      onSummary: (result) => showImportSummary(controller, result),
+      onClose: () => {},
+    });
+  });
   const clearBtn = el('button', {
     class: 'scm-btn scm-btn-danger-ghost',
     attrs: { type: 'button', id: 'clear-all-btn' },
@@ -296,13 +402,65 @@ function renderActionbar(controller: PopupController): void {
   clearBtn.addEventListener('click', () => {
     void onClearAll(controller);
   });
-  dom.actionbar.append(addBtn, clearBtn);
+  dom.actionbar.append(addBtn, exportBtn, importBtn, clearBtn);
+}
+
+// ------------------------------------------------------------- import flow
+
+async function executeImport(
+  controller: PopupController,
+  plan: ImportPlan,
+  policy: ImportConflictPolicy,
+): Promise<ImportExecuteResult> {
+  const { store } = controller;
+  const ctx = store.get().ctx;
+  const result: ImportExecuteResult = { imported: 0, skipped: 0, failed: 0, blocked: 0 };
+  if (ctx?.kind !== 'ok') {
+    result.failed = plan.ready;
+    return result;
+  }
+  for (const target of plan.targets) {
+    if (policy === 'skip' && target.duplicate) {
+      result.skipped += 1;
+      continue;
+    }
+    if (await isDomainLocked(target.effectiveDomain)) {
+      result.blocked += 1;
+      continue;
+    }
+    const saved = await saveCookie(target.draft, ctx);
+    if (saved.success) {
+      result.imported += 1;
+    } else {
+      result.failed += 1;
+    }
+  }
+  clearEditorDraft();
+  store.set({ expandedKey: '', creating: false });
+  await refreshCookies(controller);
+  return result;
+}
+
+function showImportSummary(controller: PopupController, result: ImportExecuteResult): void {
+  const parts = [
+    `Imported ${result.imported}`,
+    `skipped ${result.skipped}`,
+    `failed ${result.failed}`,
+  ];
+  if (result.blocked > 0) {
+    parts.push(`blocked ${result.blocked} by lock`);
+  }
+  showSnackbar(controller, parts.join(', '));
 }
 
 async function onClearAll(controller: PopupController): Promise<void> {
   const { store, undoBuffer } = controller;
   const ctx = store.get().ctx;
   if (ctx === null || ctx.kind === 'restricted') return;
+  if (await isDomainLocked(ctx.domain)) {
+    showSnackbar(controller, `${ctx.domain} is locked — unlock to clear cookies`);
+    return;
+  }
   const result = await deleteAllForDomain(ctx);
   if (!result.success) {
     showSnackbar(controller, result.error);
@@ -340,6 +498,13 @@ function editorCallbacks(controller: PopupController): EditorCallbacks {
     async onSave(draft: CookieDraft, _key: string | null): Promise<void> {
       const ctx = controller.store.get().ctx;
       if (ctx === null || ctx.kind === 'restricted') return;
+      // Domain lock: saving for a locked site is refused before any write.
+      const targetDomain =
+        draft.hostOnly || draft.domain.trim() === '' ? ctx.domain : bareDomain(draft.domain).toLowerCase();
+      if (await isDomainLocked(targetDomain)) {
+        showSnackbar(controller, `${targetDomain} is locked — unlock to save cookies`);
+        return;
+      }
       // Snapshot the user's expansion state so a toggle chosen during the
       // save await is never clobbered by the result.
       const before = controller.store.get();
@@ -362,6 +527,17 @@ function editorCallbacks(controller: PopupController): EditorCallbacks {
       }
     },
     async onDelete(cookie: ScmCookie): Promise<void> {
+      const ctx = controller.store.get().ctx;
+      // Domain lock: deleting for a locked site is refused before any write.
+      if (ctx?.kind === 'ok') {
+        const targetDomain = cookie.hostOnly
+          ? ctx.domain
+          : bareDomain(cookie.domain).toLowerCase();
+        if (await isDomainLocked(targetDomain)) {
+          showSnackbar(controller, `${targetDomain} is locked — unlock to delete cookies`);
+          return;
+        }
+      }
       const result = await deleteCookie(cookie);
       if (result.success) {
         clearEditorDraft(cookieKey(cookie));
@@ -383,6 +559,7 @@ function render(controller: PopupController): void {
   const { dom, store } = controller;
   renderHeader(controller);
   renderEmptyState(controller);
+  renderLockButton(controller);
   renderCookieList(dom.cookieList, store.get(), editorCallbacks(controller));
 }
 
@@ -392,7 +569,12 @@ let activeThemeManager: ThemeManager | null = null;
 
 export async function boot(): Promise<void> {
   const dom = grabElements();
-  const controller: PopupController = { dom, store: new Store(), undoBuffer: new UndoBuffer() };
+  const controller: PopupController = {
+    dom,
+    store: new Store(),
+    undoBuffer: new UndoBuffer(),
+    lockState: null,
+  };
 
   activeThemeManager?.dispose();
   const theme = new ThemeManager();
@@ -408,6 +590,10 @@ export async function boot(): Promise<void> {
     controller.store.set({ query: dom.searchInput.value });
   });
 
+  dom.lockBtn.addEventListener('click', () => {
+    void onToggleLock(controller);
+  });
+
   renderActionbar(controller);
   const brandSlot = document.querySelector<HTMLElement>('#brand-icon');
   if (brandSlot) {
@@ -418,8 +604,31 @@ export async function boot(): Promise<void> {
     render(controller);
   });
 
+  attachShortcuts(document, {
+    focusSearch: () => dom.searchInput.focus(),
+    isModalOpen,
+    closeTopLayer: () => {
+      // Modals handle their own Esc; the manager defers to them.
+      if (isModalOpen()) return;
+      if (controller.store.get().expandedKey !== '') {
+        controller.store.set({ expandedKey: '' });
+        return;
+      }
+      if (controller.store.get().creating) {
+        clearEditorDraft();
+        controller.store.set({ creating: false });
+      }
+    },
+    submitEditor: () => {
+      document.querySelector<HTMLFormElement>('form.scm-editor')?.requestSubmit();
+    },
+  });
+
   const ctx = await getActiveTabContext();
-  controller.store.set({ ctx });
+  controller.lockState = await getLockState();
+  const lockedForSite =
+    ctx.kind === 'ok' && controller.lockState.enabled && controller.lockState.domains.includes(ctx.domain);
+  controller.store.set({ ctx, lockedForSite });
   await refreshCookies(controller);
   // Flipping `loaded` re-renders; the Loading… state never flashes through.
   controller.store.set({ loaded: true });

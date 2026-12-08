@@ -101,3 +101,16 @@ export const CHEVRON_SVG = `
 <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false" class="scm-chevron">
   <path d="M6 8l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>`;
+
+export const LOCK_CLOSED_SVG = `
+<svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false">
+  <rect x="4.5" y="8.5" width="11" height="8" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.5"/>
+  <path d="M7 8.5V6.5a3 3 0 0 1 6 0v2" fill="none" stroke="currentColor" stroke-width="1.5"/>
+  <circle cx="10" cy="12.5" r="1.3" fill="currentColor"/>
+</svg>`;
+
+export const LOCK_OPEN_SVG = `
+<svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false">
+  <rect x="4.5" y="8.5" width="11" height="8" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.5"/>
+  <path d="M7 8.5V6a3 3 0 0 1 5.6-1.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+</svg>`;

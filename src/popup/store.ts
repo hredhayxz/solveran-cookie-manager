@@ -18,6 +18,8 @@ export interface PopupState {
   expandedKey: string;
   /** Identity key of the cookie being created ('' = none). */
   creating: boolean;
+  /** True while the active site's domain lock is engaged. */
+  lockedForSite: boolean;
 }
 
 export function cookieKey(cookie: Pick<ScmCookie, 'domain' | 'path' | 'name' | 'storeId'>): string {
@@ -32,6 +34,7 @@ export function initialState(): PopupState {
     query: '',
     expandedKey: '',
     creating: false,
+    lockedForSite: false,
   };
 }
 
