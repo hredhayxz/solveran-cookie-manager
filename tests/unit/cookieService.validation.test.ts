@@ -68,15 +68,15 @@ describe('value validation', () => {
     }
   });
 
-  it('warns exactly at the 4096-byte boundary', () => {
-    const atLimit = 'a'.repeat(4096);
-    expect(validate(draft({ value: atLimit })).warnings).toHaveLength(0);
-    const over = 'a'.repeat(4097);
-    const result = validate(draft({ value: over }));
-    expect(result.ok).toBe(true); // warning, not error
-    expect(result.warnings.join(' ')).toMatch(/4097 bytes/);
-    // Multibyte counts as bytes: 2000 emojis = 8000 bytes.
-    expect(validate(draft({ value: '🍪'.repeat(2000) })).warnings.join(' ')).toMatch(/8000 bytes/);
+  it('warns exactly at the 4096-byte combined name+value boundary', () => {
+    // Chrome budgets name + value together (RFC 6265 §6.1).
+    expect(validate(draft({ name: 'a', value: 'a'.repeat(4095) })).warnings).toHaveLength(0);
+    const over = validate(draft({ name: 'a', value: 'a'.repeat(4096) }));
+    expect(over.ok).toBe(true); // warning, not error
+    expect(over.warnings.join(' ')).toMatch(/4097 bytes/);
+    expect(over.warnings.join(' ')).toMatch(/name \+ value/);
+    // Multibyte counts as bytes: 2000 emojis (8000) + 1 name byte = 8001.
+    expect(validate(draft({ name: 'a', value: '🍪'.repeat(2000) })).warnings.join(' ')).toMatch(/8001 bytes/);
   });
 
   it('warns about semicolons and control characters in values', () => {

@@ -130,7 +130,9 @@ describe('getActiveTabContext', () => {
   it('restricts when the active tab has no URL (never throws)', async () => {
     installChromeMock({ activeTabUrl: null });
     const handle = installChromeMock({ activeTabUrl: null });
-    handle.addTab('about:blank');
+    // The tab must be ACTIVE for getActiveTabContext to find it — only then
+    // does the empty-URL branch (not the no-tab branch) get exercised.
+    handle.addTab('about:blank', { active: true });
     // Simulate a tab whose url is empty/unavailable (e.g. pending navigation).
     handle.state.tabs[0]!.url = '';
     const ctx = await getActiveTabContext();
