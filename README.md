@@ -67,24 +67,30 @@ npm run icons        # regenerate brand icons
 
 ## Testing
 
-Run with `npm test` — **165 tests across 7 suites, all green** (also verified under `vitest --sequence.shuffle` for order independence). Suites:
+Run with `npm test` — **341 tests across 11 suites, all green** (also verified under `vitest --sequence.shuffle` for order independence). Suites:
 
 - `toolchain.test.ts` — manifest structure, permissions, CSP, icon pixel integrity (alpha/RGB decoded from the actual PNGs), zero-flash theme boot, design tokens
 - `build-config.test.ts` — multi-entry Vite configuration (node realm)
 - `chrome-mock.test.ts` — Chromium-faithful mock semantics: prefix rules, domain/path/secure/expiry matching, storage merge + change notifications, tab queries, lifecycle restore
 - `tabContext.test.ts` — URL classification boundaries (browser pages, `file:`, `data:`, IDN/punycode, loopback hosts, unparseable input)
 - `cookieService.crud.test.ts` — save/list/delete round-trips, host-only vs domain cookies, localhost port sharing, secure-over-HTTP invisibility, API-failure paths
-- `cookieService.validation.test.ts` — the full name/value/prefix/SameSite/expiration matrix incl. 4096-byte boundary, ms↔s normalization, epoch edge cases
+- `cookieService.validation.test.ts` — the full name/value/prefix/SameSite/expiration matrix incl. the combined 4096-byte name+value budget, ms↔s normalization, epoch edge cases
 - `cookieService.undo.test.ts` — snapshot → wipe → restore identity, 10 s TTL, single-slot replacement, expired-cookie skipping, partial-failure counting
+- `qa-validation-matrix.test.ts` — hostile validation inputs: invisible/zero-width characters, case-variant prefixes, sub-second epoch boundaries, UTF-8 byte boundaries, pathological JSON previews
+- `qa-domain-protocol.test.ts` — domain/protocol attacks: IPv6 literals, userinfo URLs, IDN convergence (unicode ↔ punycode), trailing-dot canonicalization, multi-window ambiguity
+- `qa-undo-crash.test.ts` — undo/crash attacks: cross-store restore, partial API failures, TTL boundaries, 300-cookie scale, verification-read fault injection
+- `qa-engine-audit.test.ts` — adversarial audit pins for every hardened behavior (path canonicalization, store-scoped deletes, IDN saves, stale-read prevention)
 
 ### Cookie engine semantics
 
 - **Restricted pages** (`chrome://`, `about:`, `file://`, `data:`, extension pages, …) produce a graceful restricted context with a precise reason — never an exception.
-- **Prefix rules**: `__Host-` requires Secure + `Path=/` + no Domain; `__Secure-` requires Secure. Violations are errors with machine-applicable fixes (`set secure=true`, `set path=/`, `clear domain`); the editor can apply them in one click.
+- **Prefix rules**: `__Host-` requires Secure + `Path=/` + no Domain; `__Secure-` requires Secure — matched case-insensitively, exactly like Chromium. Violations are errors with machine-applicable fixes (`set secure=true`, `set path=/`, `clear domain`); the editor can apply them in one click.
 - **SameSite=None** (`no_restriction`) without Secure is auto-upgraded to `secure=true` with a visible warning.
 - **Expiration dates** are epoch seconds. Values above 10¹¹ are treated as milliseconds and normalized (`÷1000`) with a warning; past, zero, negative, and non-finite values are rejected. Floating-point seconds are accepted.
-- **Undo**: Clear-All snapshots the wiped cookies into a single-slot buffer with a 10-second TTL; restore re-creates cookies attribute-identically via the same `SetDetails` mapping as a normal save, skipping already-expired ones.
-- **Value previews**: one-click JSON pretty-print and URL-decode previews; malformed percent-encoding and non-JSON values return `null` instead of throwing.
+- **Undo**: Clear-All snapshots the wiped cookies into a single-slot buffer with a 10-second TTL; restore re-creates cookies attribute-identically via the same `SetDetails` mapping as a normal save (including their cookie store), skipping already-expired ones.
+- **Size budget**: Chrome counts name + value together (RFC 6265 §6.1) — the combined total is warned at over 4096 UTF-8 bytes.
+- **Domains are canonicalized**: user-typed domains are punycoded (IDN → `xn--…`), trailing dots are stripped (RFC 6265 §5.1.2), and host-only vs domain cookies are preserved on restore.
+- **Value previews**: one-click JSON pretty-print and URL-decode previews; malformed percent-encoding, JSON scalars, and non-JSON values return `null` instead of throwing.
 
 ## Privacy
 

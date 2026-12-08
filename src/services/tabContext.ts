@@ -43,7 +43,9 @@ function stripTrailingDot(host: string): string {
  * IPv4-mapped IPv6 spellings of the same (e.g. [::ffff:127.0.0.1]).
  */
 export function isLocalHost(host: string): boolean {
-  const bare = host.replace(/^\[|\]$/g, '').toLowerCase();
+  // Canonicalize like the domain check does (RFC 6265 §5.1.2): drop a
+  // trailing dot so "localhost." is recognized as loopback too.
+  const bare = host.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.+$/, '');
   if (
     bare === 'localhost' ||
     bare.endsWith('.localhost') ||

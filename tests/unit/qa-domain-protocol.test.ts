@@ -100,12 +100,11 @@ describe('resolveTabUrl: trailing-dot hosts', () => {
     expect(ctx).toMatchObject({ kind: 'ok', domain: 'example.com', url: 'https://example.com./' });
   });
 
-  it('canonicalizes the loopback spelling to "localhost" — but the isLocal check misses the dotted form (documented gap)', () => {
-    // The domain is stripped to "localhost", yet isLocalHost receives the raw
-    // hostname ("localhost.") and its checks do not strip trailing dots, so
-    // this context is internally inconsistent: domain "localhost", isLocal false.
-    // Reported to the orchestrator — isLocalHost should strip trailing dots.
-    expect(resolveTabUrl('https://localhost./')).toMatchObject({ kind: 'ok', isLocal: false, domain: 'localhost' });
+  it('canonicalizes the loopback spelling to "localhost" and flags it local', () => {
+    // The domain is stripped to "localhost", and isLocalHost canonicalizes
+    // the same trailing dot, so the context is internally consistent:
+    // domain "localhost", isLocal true.
+    expect(resolveTabUrl('https://localhost./')).toMatchObject({ kind: 'ok', isLocal: true, domain: 'localhost' });
   });
 
   it('shares one cookie scope between trailing-dot and canonical hosts', async () => {
