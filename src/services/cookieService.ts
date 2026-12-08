@@ -14,9 +14,13 @@ import type {
  * deliberately lives outside this module.
  */
 
-const MAX_VALUE_BYTES = 4096;
 /**
- * Values above this many "seconds" are actually epoch MILLISECONDS
+ * Chrome's per-cookie budget counts name + value together (RFC 6265 §6.1),
+ * so both are checked against this limit.
+ */
+export const MAX_COOKIE_BYTES = 4096;
+/**
+ * Expirations above this many "seconds" are actually epoch MILLISECONDS
  * (1e11 seconds ≈ year 5138) and get normalized down to seconds.
  */
 const MS_EPOCH_THRESHOLD = 100_000_000_000;
@@ -24,6 +28,14 @@ const MS_EPOCH_THRESHOLD = 100_000_000_000;
 export const UNDO_TTL_MS = 10_000;
 
 const VALID_SAME_SITE: readonly ScmSameSite[] = ['no_restriction', 'lax', 'strict', 'unspecified'];
+
+/** Cookie prefixes are matched case-insensitively (Chromium GetCookiePrefix, RFC 6265bis §5.6). */
+const HOST_PREFIX = /^__host-/i;
+const SECURE_PREFIX = /^__secure-/i;
+
+/** Zero-width / bidirectional format characters that make cookie values look identical but differ. */
+const FORMAT_CHARS = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/;
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
 
 const valueEncoder = new TextEncoder();
 
@@ -33,15 +45,39 @@ function errorMessage(err: unknown): string {
 
 // ------------------------------------------------------------- pure helpers
 
-/** Strips the leading dot Chrome uses for domain cookies. */
+/**
+ * Strips the leading dot Chrome uses for domain cookies and a trailing dot
+ * (RFC 6265 §5.1.2 removes trailing dots in canonicalized host names).
+ */
 export function bareDomain(domain: string): string {
-  return domain.replace(/^\./, '');
+  return domain.replace(/^\./, '').replace(/\.+$/, '');
 }
 
-/** Builds the request URL that scopes a cookie (scheme from `secure`; cookies are port-agnostic). */
+/**
+ * Punycodes + lowercases a user-typed domain (IDN → "xn--…") and strips a
+ * trailing dot. Empty input stays empty; returns null when unparseable.
+ */
+export function normalizeDomainInput(domain: string): string | null {
+  const bare = domain.replace(/^\./, '').replace(/\.+$/, '').trim();
+  if (bare === '') return '';
+  try {
+    return new URL(`https://${bare}/`).hostname.replace(/\.+$/, '');
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Builds the request URL that scopes a cookie (scheme from `secure`; cookies
+ * are port-agnostic). The path is canonicalized through the URL parser so
+ * spaces are percent-encoded and the URL always path-matches the stored
+ * cookie — validation rejects paths that would orphan a cookie ('?'/'#').
+ */
 export function cookieRequestUrl(cookie: Pick<ScmCookie, 'domain' | 'path' | 'secure'>): string {
-  const host = bareDomain(cookie.domain);
-  return `${cookie.secure ? 'https' : 'http'}://${host}${cookie.path || '/'}`;
+  const scheme = cookie.secure ? 'https' : 'http';
+  const base = new URL(`${scheme}://${bareDomain(cookie.domain)}/`);
+  base.pathname = cookie.path === '' ? '/' : cookie.path;
+  return base.toString();
 }
 
 export function cookieToScmCookie(c: chrome.cookies.Cookie): ScmCookie {
@@ -76,10 +112,13 @@ export function decodeValuePreview(value: string): string | null {
   }
 }
 
-/** Pretty-printed JSON preview (2-space); null when the value is not JSON. */
+/** Pretty-printed JSON preview (2-space); null when the value is not a JSON object/array. */
 export function jsonValuePreview(value: string): string | null {
   try {
-    return JSON.stringify(JSON.parse(value) as unknown, null, 2);
+    const parsed: unknown = JSON.parse(value);
+    // Scalars ("123", "null", '"str"') are not JSON documents worth previewing.
+    if (parsed === null || typeof parsed !== 'object') return null;
+    return JSON.stringify(parsed, null, 2);
   } catch {
     return null;
   }
@@ -131,6 +170,9 @@ export function validateCookieDraft(
   const errors: string[] = [];
   const warnings: string[] = [];
   const autoFixes: string[] = [];
+  const pushFix = (fix: string): void => {
+    if (!autoFixes.includes(fix)) autoFixes.push(fix);
+  };
 
   // --- name (RFC 6265 token-ish rules)
   if (draft.name === '') {
@@ -142,60 +184,92 @@ export function validateCookieDraft(
     if (/[\s=;]/.test(draft.name)) {
       errors.push('Cookie name must not contain whitespace, "=", or ";".');
     }
+    if (CONTROL_CHARS.test(draft.name)) {
+      warnings.push('Name contains control characters.');
+    }
+    if (FORMAT_CHARS.test(draft.name)) {
+      warnings.push('Name contains zero-width or bidirectional format characters.');
+    }
   }
 
   // --- value (anything goes; some shapes deserve a heads-up)
-  const valueBytes = byteLength(draft.value);
-  if (valueBytes > MAX_VALUE_BYTES) {
-    warnings.push(
-      `Cookie value is ${valueBytes} bytes — browsers may reject values over ${MAX_VALUE_BYTES} bytes.`,
-    );
-  }
   if (draft.value.includes(';')) {
     warnings.push('Value contains ";" which breaks cookie-header (k=v; k2=v2) exports.');
   }
-  if (/[\u0000-\u001f\u007f]/.test(draft.value)) {
+  if (CONTROL_CHARS.test(draft.value)) {
     warnings.push('Value contains control characters.');
   }
+  if (FORMAT_CHARS.test(draft.value)) {
+    warnings.push('Value contains zero-width or bidirectional format characters.');
+  }
 
-  // --- cookie prefix rules
-  if (draft.name.startsWith('__Host-')) {
+  // --- size budget: Chrome counts name + value together (RFC 6265 §6.1)
+  const totalBytes = byteLength(draft.name) + byteLength(draft.value);
+  if (totalBytes > MAX_COOKIE_BYTES) {
+    warnings.push(
+      `Cookie is ${totalBytes} bytes (name + value) — browsers may reject cookies over ${MAX_COOKIE_BYTES} bytes.`,
+    );
+  }
+
+  // --- path (malformed paths would orphan the cookie: the derived request
+  //     URL could path-match nothing, making the cookie invisible/undeletable)
+  if (draft.path !== '') {
+    if (!draft.path.startsWith('/')) {
+      errors.push('Cookie path must start with "/".');
+    }
+    if (/\s/.test(draft.path)) {
+      errors.push('Cookie path must not contain whitespace.');
+    }
+    if (/[?#]/.test(draft.path)) {
+      errors.push('Cookie path must not contain "?" or "#".');
+    }
+  }
+
+  // --- cookie prefix rules (case-insensitive, like Chromium)
+  const nameLower = draft.name.toLowerCase();
+  if (HOST_PREFIX.test(nameLower)) {
     if (!draft.secure) {
       errors.push('__Host- cookies must be Secure.');
-      autoFixes.push(AUTO_FIX_SECURE);
+      pushFix(AUTO_FIX_SECURE);
     }
     if (draft.path !== '/') {
       errors.push('__Host- cookies must have Path=/.');
-      autoFixes.push(AUTO_FIX_PATH);
+      pushFix(AUTO_FIX_PATH);
     }
     if (!draft.hostOnly && draft.domain !== '') {
       errors.push('__Host- cookies must not specify a Domain (they are host-only).');
-      autoFixes.push(AUTO_FIX_DOMAIN);
+      pushFix(AUTO_FIX_DOMAIN);
     }
   }
-  if (draft.name.startsWith('__Secure-') && !draft.secure) {
+  if (SECURE_PREFIX.test(nameLower) && !draft.secure) {
     errors.push('__Secure- cookies must be Secure.');
-    autoFixes.push(AUTO_FIX_SECURE);
+    pushFix(AUTO_FIX_SECURE);
   }
 
   // --- SameSite=None requires Secure (auto-upgrade policy)
   if (draft.sameSite === 'no_restriction' && !draft.secure) {
     warnings.push('SameSite=None requires Secure — the cookie will be upgraded to Secure.');
-    autoFixes.push(AUTO_FIX_SECURE);
+    pushFix(AUTO_FIX_SECURE);
   }
 
   // --- unrelated target domain (informational; the save proceeds)
   if (ctx.kind === 'ok' && !draft.hostOnly && draft.domain !== '') {
-    const target = bareDomain(draft.domain).toLowerCase();
-    const site = ctx.domain;
-    if (
-      target !== site &&
-      !site.endsWith(`.${target}`) &&
-      !target.endsWith(`.${site}`)
-    ) {
-      warnings.push(
-        `Domain "${target}" is unrelated to the current site "${site}" — the cookie is saved anyway.`,
-      );
+    const normalizedTarget = normalizeDomainInput(draft.domain);
+    if (normalizedTarget === null) {
+      errors.push('Domain is not a valid hostname.');
+    } else {
+      const target = normalizedTarget;
+      const site = ctx.domain;
+      if (
+        target !== '' &&
+        target !== site &&
+        !site.endsWith(`.${target}`) &&
+        !target.endsWith(`.${site}`)
+      ) {
+        warnings.push(
+          `Domain "${target}" is unrelated to the current site "${site}" — the cookie is saved anyway.`,
+        );
+      }
     }
   }
 
@@ -208,7 +282,7 @@ export function validateCookieDraft(
       errors.push('Expiration date must be a finite number.');
     } else if (exp > MS_EPOCH_THRESHOLD) {
       warnings.push('Expiration looks like milliseconds — it will be normalized to seconds.');
-      autoFixes.push(AUTO_FIX_MS);
+      pushFix(AUTO_FIX_MS);
       if (Math.round(exp / 1000) * 1000 <= nowMs) {
         errors.push('Expiration date is already in the past.');
       }
@@ -226,21 +300,24 @@ export function validateCookieDraft(
 export function applyAutoFixes(draft: CookieDraft): { draft: CookieDraft; applied: string[] } {
   const fixed: CookieDraft = { ...draft };
   const applied: string[] = [];
+  const pushFix = (fix: string): void => {
+    if (!applied.includes(fix)) applied.push(fix);
+  };
 
-  const prefixRequiresSecure =
-    fixed.name.startsWith('__Host-') || fixed.name.startsWith('__Secure-');
+  // Prefixes are matched case-insensitively (Chromium GetCookiePrefix).
+  const prefixRequiresSecure = HOST_PREFIX.test(fixed.name) || SECURE_PREFIX.test(fixed.name);
   if ((prefixRequiresSecure || fixed.sameSite === 'no_restriction') && !fixed.secure) {
     fixed.secure = true;
-    applied.push(AUTO_FIX_SECURE);
+    pushFix(AUTO_FIX_SECURE);
   }
-  if (fixed.name.startsWith('__Host-') && fixed.path !== '/') {
+  if (HOST_PREFIX.test(fixed.name) && fixed.path !== '/') {
     fixed.path = '/';
-    applied.push(AUTO_FIX_PATH);
+    pushFix(AUTO_FIX_PATH);
   }
-  if (fixed.name.startsWith('__Host-') && !fixed.hostOnly && fixed.domain !== '') {
+  if (HOST_PREFIX.test(fixed.name) && !fixed.hostOnly && fixed.domain !== '') {
     fixed.hostOnly = true;
     fixed.domain = '';
-    applied.push(AUTO_FIX_DOMAIN);
+    pushFix(AUTO_FIX_DOMAIN);
   }
   if (
     !fixed.session &&
@@ -250,7 +327,7 @@ export function applyAutoFixes(draft: CookieDraft): { draft: CookieDraft; applie
     fixed.expirationDate > MS_EPOCH_THRESHOLD
   ) {
     fixed.expirationDate = Math.round(fixed.expirationDate / 1000);
-    applied.push(AUTO_FIX_MS);
+    pushFix(AUTO_FIX_MS);
   }
   return { draft: fixed, applied };
 }
@@ -272,6 +349,9 @@ function cookieToSetDetails(cookie: ScmCookie): chrome.cookies.SetDetails {
     sameSite: cookie.sameSite,
     // Host-only cookies omit Domain entirely; domain cookies pass the bare host.
     ...(cookie.hostOnly ? {} : { domain: bareDomain(cookie.domain) }),
+    // Preserve the cookie store (e.g. incognito) so undo restores cookies
+    // into the exact store they came from.
+    ...(cookie.storeId !== undefined ? { storeId: cookie.storeId } : {}),
     ...(cookie.session || cookie.expirationDate === undefined
       ? {}
       : { expirationDate: cookie.expirationDate }),
@@ -292,10 +372,14 @@ export async function saveCookie(
   const { draft: fixed } = applyAutoFixes(draft);
 
   const hostOnly = fixed.hostOnly || fixed.domain === '';
+  // User-typed domains are punycoded (IDN) so saves match the canonical host.
+  const normalizedDomain = hostOnly
+    ? ctx.domain
+    : `.${normalizeDomainInput(fixed.domain) ?? bareDomain(fixed.domain)}`;
   const normalized: ScmCookie = {
     name: fixed.name,
     value: fixed.value,
-    domain: hostOnly ? ctx.domain : `.${bareDomain(fixed.domain)}`,
+    domain: normalizedDomain,
     path: fixed.path === '' ? '/' : fixed.path,
     expirationDate: fixed.session || fixed.expirationDate == null ? undefined : fixed.expirationDate,
     hostOnly,
@@ -311,12 +395,9 @@ export async function saveCookie(
     if (!created) {
       return { success: false, error: 'The browser rejected the cookie.' };
     }
-    // Re-read through the API so the result reflects what was actually stored.
-    const all = await chrome.cookies.getAll({
-      url: cookieRequestUrl(normalized),
-      name: fixed.name,
-    });
-    return { success: true, data: cookieToScmCookie(all[0] ?? created) };
+    // set() resolves with exactly the cookie that was stored — re-reading
+    // through getAll() could return an older same-name cookie instead.
+    return { success: true, data: cookieToScmCookie(created) };
   } catch (err) {
     return { success: false, error: errorMessage(err) };
   }
@@ -328,8 +409,13 @@ export async function deleteCookie(
   try {
     const url = cookieRequestUrl(cookie);
     // chrome.cookies.remove resolves with details even when nothing matched,
-    // so existence is confirmed with a read BEFORE removing.
-    const existing = await chrome.cookies.get({ url, name: cookie.name });
+    // so existence is confirmed with a read BEFORE removing — scoped to the
+    // same store as the removal.
+    const existing = await chrome.cookies.get({
+      url,
+      name: cookie.name,
+      storeId: cookie.storeId,
+    });
     if (!existing) {
       return { success: true, data: { removed: false } };
     }

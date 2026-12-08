@@ -30,28 +30,55 @@ const RESTRICTED_REASONS: Readonly<Record<string, string>> = {
   blob: 'blob: URLs do not have cookies.',
 };
 
-/** Loopback hosts: localhost, *.localhost, 127.0.0.0/8, ::1. */
+/**
+ * RFC 6265 §5.1.2: canonicalized host names drop a trailing dot, so
+ * "example.com." and "example.com" share one cookie jar.
+ */
+function stripTrailingDot(host: string): string {
+  return host.replace(/\.+$/, '');
+}
+
+/**
+ * Loopback hosts: localhost, *.localhost, 127.0.0.0/8, ::1, and the
+ * IPv4-mapped IPv6 spellings of the same (e.g. [::ffff:127.0.0.1]).
+ */
 export function isLocalHost(host: string): boolean {
   const bare = host.replace(/^\[|\]$/g, '').toLowerCase();
-  return (
+  if (
     bare === 'localhost' ||
     bare.endsWith('.localhost') ||
     bare === '::1' ||
     /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(bare)
-  );
+  ) {
+    return true;
+  }
+  // IPv4-mapped IPv6 (::ffff:a.b.c.d or its hex form like ::ffff:7f00:1).
+  const mapped = /^::ffff:(.+)$/.exec(bare);
+  if (!mapped) return false;
+  const tail = mapped[1] ?? '';
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(tail)) {
+    return tail.startsWith('127.');
+  }
+  const hexGroups = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(tail);
+  if (!hexGroups) return false;
+  const hi = parseInt(hexGroups[1] ?? '0', 16);
+  return (hi >>> 8) === 0x7f; // first mapped byte is 127.x.y.z
 }
 
-const NO_ACTIVE_TAB: TabContext = {
-  kind: 'restricted',
-  url: '',
-  scheme: '',
-  reason: 'No active browser tab',
-};
+/** Fresh object per call — never hand out shared mutable singletons. */
+function noActiveTab(): TabContext {
+  return {
+    kind: 'restricted',
+    url: '',
+    scheme: '',
+    reason: 'No active browser tab',
+  };
+}
 
 /** Classifies any raw URL (or absence of one) without ever throwing. */
 export function resolveTabUrl(rawUrl: string | undefined | null): TabContext {
   if (rawUrl === undefined || rawUrl === null || rawUrl.trim() === '') {
-    return NO_ACTIVE_TAB;
+    return noActiveTab();
   }
   let u: URL;
   try {
@@ -66,11 +93,13 @@ export function resolveTabUrl(rawUrl: string | undefined | null): TabContext {
   }
   const scheme = u.protocol.slice(0, -1);
   if (MANAGEABLE_SCHEMES.has(scheme)) {
-    // URL.hostname is already punycode for internationalized domain names.
+    // URL.hostname is already punycode for internationalized domain names;
+    // trailing dots are canonicalized away (RFC 6265 §5.1.2).
+    const domain = stripTrailingDot(u.hostname.toLowerCase());
     return {
       kind: 'ok',
       url: u.toString(),
-      domain: u.hostname.toLowerCase(),
+      domain,
       scheme,
       isLocal: isLocalHost(u.hostname),
     };
@@ -86,13 +115,19 @@ export function resolveTabUrl(rawUrl: string | undefined | null): TabContext {
 /** Active-tab lookup that degrades to a restricted context, never a rejection. */
 export async function getActiveTabContext(): Promise<TabContext> {
   try {
-    const tabs = await chrome.tabs.query({ active: true });
-    const tab = tabs[0];
-    if (!tab || !tab.url) {
-      return NO_ACTIVE_TAB;
+    // The focused window's active tab — without window scoping, the query
+    // returns one active tab per window and tabs[0] could be any window.
+    const focused = (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
+    if (focused?.url) {
+      return resolveTabUrl(focused.url);
     }
-    return resolveTabUrl(tab.url);
+    // Fallback: an active tab in another window (focus outside the browser).
+    const fallback = (await chrome.tabs.query({ active: true }))[0];
+    if (!fallback || !fallback.url) {
+      return noActiveTab();
+    }
+    return resolveTabUrl(fallback.url);
   } catch {
-    return NO_ACTIVE_TAB;
+    return noActiveTab();
   }
 }
