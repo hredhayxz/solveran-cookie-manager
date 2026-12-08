@@ -10,7 +10,7 @@ A lightweight, ultra-fast, privacy-first **Manifest V3** browser extension for i
 - [x] Zero-flash theme boot (theme class applied to `<html>` before first paint)
 - [x] Cookie engine: URL/domain resolution, `__Host-`/`__Secure-`/`SameSite` enforcement, undo snapshots
 - [x] Import/export parsers: JSON (EditThisCookie-compatible), Netscape, cookie-header; auto-detection
-- [ ] Google-standard popup UI: 420px layout, light/dark/system themes, search, inline cookie editor
+- [x] Google-standard popup UI: 420px layout, light/dark/system themes, search, inline cookie editor
 - [ ] Import/export modals, domain lock, keyboard shortcuts, E2E regression suite
 
 ## Architecture
@@ -23,26 +23,33 @@ A lightweight, ultra-fast, privacy-first **Manifest V3** browser extension for i
 │   └── icons/                  # Generated brand icons (16/32/48/128 px)
 ├── src/
 │   ├── background/main.ts      # Service worker: seeds default preferences on install
-│   ├── services/               # Cookie core engine (pure logic, no DOM)
+│   ├── services/               # Cookie core engine + parsers (pure logic, no DOM)
 │   │   ├── types.ts            # ScmCookie, TabContext, CookieDraft, ServiceResult
 │   │   ├── tabContext.ts       # URL/domain resolution + restricted-page classification
 │   │   ├── cookieService.ts    # List/validate/save/delete + UndoBuffer + value previews
 │   │   └── importExportService.ts  # JSON/Netscape/header parsers + exports + auto-detection
-│   ├── styles/popup.css        # Design tokens (light/dark) + Tailwind v4 mapping
-│   └── popup/main.ts           # Popup entry point
+│   ├── popup/                  # Popup UI (420px Material Design 3; data never via innerHTML)
+│   │   ├── main.ts             # Boot: header, search, action bar, undo snackbar
+│   │   ├── theme.ts            # 3-mode theme manager (system/light/dark, zero-flash)
+│   │   ├── store.ts            # Observable popup state + search filtering
+│   │   ├── list.ts             # Expandable cookie rows (accordion, flag badges)
+│   │   ├── editor.ts           # Inline editor card (validation, autofix chips, previews)
+│   │   └── dom.ts              # DOM helpers + trusted static SVGs
+│   ├── styles/popup.css        # Design tokens (light/dark) + component styles
 ├── scripts/generate-icons.mjs  # Dependency-free PNG icon generator
 └── tests/
     ├── setup.ts                # Global JSDOM setup (chrome mock + matchMedia stub)
     ├── mocks/
     │   ├── chrome.ts           # In-memory chrome.cookies/storage/tabs/runtime mock
     │   └── media.ts            # matchMedia / prefers-color-scheme stub
-    └── unit/                   # Toolchain, mock semantics, and engine test suites
+    └── unit/                   # Toolchain, engine, parsers, and UI test suites
 ```
 
 ### Design decisions
 
-- **Zero-flash theming.** MV3's CSP forbids inline scripts, so the theme boot ships as a packaged classic script that reads `localStorage` synchronously and applies `.theme-light`/`.theme-dark` to `<html>` before first paint. `chrome.storage.local` remains the durable source of truth; `localStorage` is its synchronous cache.
-- **Semantic design tokens.** All component colors come from `--scm-*` CSS custom properties (Chrome daylight palette / Material Dark palette), mapped onto Tailwind utilities via `@theme inline`, so light/dark switches are a single root class.
+- **Zero-flash theming.** MV3's CSP forbids inline scripts, so the theme boot ships as a packaged classic script that reads `localStorage` synchronously and applies `.theme-light`/`.theme-dark` to `<html>` before first paint. `chrome.storage.local` remains the durable source of truth; `localStorage` is its synchronous cache. The popup's `ThemeManager` keeps system mode live-synced to the OS preference via `matchMedia`.
+- **Semantic design tokens.** All component colors come from `--scm-*` CSS custom properties (Chrome daylight palette / Material Dark palette), mapped onto Tailwind utilities via `@theme inline`, so light/dark switches are a single root class. Every text/background pairing targets WCAG AA in both themes.
+- **Safe, re-renderable popup.** Cookie names/values reach the DOM only through `textContent` (the only `innerHTML` uses are static, trusted SVGs); the popup re-renders from one observable store, and the accordion animates via the CSS `grid-template-rows: 0fr → 1fr` technique (150 ms Material easing, no JS measuring).
 - **Chrome-faithful test mocks.** The in-memory `chrome.cookies` mock reproduces domain vs. host-only matching, secure-over-HTTPS-only reads, path-boundary matching, prefix (`__Host-`/`__Secure-`) validation, default-path derivation, and expiry filtering — so service logic is tested against realistic API behavior, not hand-waved stubs.
 
 ## Development
@@ -68,7 +75,7 @@ npm run icons        # regenerate brand icons
 
 ## Testing
 
-Run with `npm test` — **575 tests across 21 suites, all green** (also verified under `vitest --sequence.shuffle` for order independence). Suites:
+Run with `npm test` — **621 tests across 26 suites, all green** (also verified under `vitest --sequence.shuffle` for order independence). Suites:
 
 - `toolchain.test.ts` — manifest structure, permissions, CSP, icon pixel integrity (alpha/RGB decoded from the actual PNGs), zero-flash theme boot, design tokens
 - `build-config.test.ts` — multi-entry Vite configuration (node realm)
@@ -81,6 +88,12 @@ Run with `npm test` — **575 tests across 21 suites, all green** (also verified
 - `qa-domain-protocol.test.ts` — domain/protocol attacks: IPv6 literals, userinfo URLs, IDN convergence (unicode ↔ punycode), trailing-dot canonicalization, multi-window ambiguity
 - `qa-undo-crash.test.ts` — undo/crash attacks: cross-store restore, partial API failures, TTL boundaries, 300-cookie scale, verification-read fault injection
 - `qa-engine-audit.test.ts` — adversarial audit pins for every hardened behavior (path canonicalization, store-scoped deletes, IDN saves, stale-read prevention)
+- `qa-ie-json-attacks.test.ts`, `qa-ie-netscape-header-attacks.test.ts`, `qa-ie-roundtrip-crash.test.ts`, `qa-ie-reviewer-audit.test.ts` — hostile import/export inputs: prototype-pollution probes, column-shift corruption, Infinity leaks, determinism, 1000-item batches, format-detection cliffs
+- `ui-theme.test.ts` — theme persistence, localStorage mirror, OS-preference live sync, corrupt-value fallback
+- `ui-store.test.ts` — observable store, search filter semantics, cookie identity keys
+- `ui-list.test.ts` — row rendering, flag badges, accordion expansion, create-mode editor slot
+- `ui-editor.test.ts` — field binding, live engine validation, autofix chips, SameSite auto-secure, datetime round-trips, previews, save/delete/cancel callbacks
+- `ui-boot.test.ts` — full popup integration over the real skeleton: load, search, edit-save, clear-all + undo snackbar (incl. 5 s TTL expiry), restricted/empty states, theme switcher
 - `importExport.detect.test.ts` — format auto-detection boundaries (JSON vs Netscape vs header vs unknown, corrupted JSON)
 - `importExport.json.test.ts` — EditThisCookie-compatible parsing: per-item errors, url/domain derivation, sameSite/expiry normalization, partial batches
 - `importExport.netscape.test.ts` — Netscape rows: `#HttpOnly_`, tab/space delimiters, column-count and field errors with line numbers
