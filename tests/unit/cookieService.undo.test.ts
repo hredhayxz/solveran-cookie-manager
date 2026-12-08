@@ -115,7 +115,7 @@ describe('clear-all → undo restores identical cookies', () => {
 });
 
 describe('TTL and single-slot semantics', () => {
-  it('allows undo inside the 10 s window and blocks after it', async () => {
+  it('allows undo inside the 5 s window and blocks after it', async () => {
     const buffer = new UndoBuffer();
     buffer.pushSnapshot(
       [{ name: 'a', value: '1', domain: 'example.com', path: '/', hostOnly: true, httpOnly: false, secure: false, session: true, sameSite: 'lax', storeId: '0' }],
@@ -130,7 +130,7 @@ describe('TTL and single-slot semantics', () => {
     expect(buffer.canUndo(NOW_MS + UNDO_TTL_MS + 1)).toBe(false);
   });
 
-  it('uses the default 10 s TTL when constructed without arguments', () => {
+  it('uses the default 5 s TTL when constructed without arguments', () => {
     const buffer = new UndoBuffer();
     buffer.pushSnapshot([], 0);
     expect(buffer.canUndo(UNDO_TTL_MS - 1)).toBe(true);

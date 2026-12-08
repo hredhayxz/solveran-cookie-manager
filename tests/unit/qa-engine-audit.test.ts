@@ -97,6 +97,41 @@ describe('path validation (was DEFECT 1: draft paths were concatenated raw into 
       'http://example.com/b',
     );
   });
+
+  it('stores dot-segment and non-ASCII paths in canonical form so the cookie stays reachable', async () => {
+    // The stored path must equal the canonicalized request-URL path — a raw
+    // '/a/../b' or '/café' path would never path-match its own URL and the
+    // cookie would be invisible to every engine operation. Reachability is
+    // proven by reading the cookie back through its own request URL, then
+    // deleting it through the engine.
+    const dotSegment = await saveCookie(draft({ name: 'orphan', path: '/a/../b' }), HTTPS_CTX);
+    expect(dotSegment.success).toBe(true);
+    if (!dotSegment.success) return;
+    expect(dotSegment.data.path).toBe('/b');
+    const dotRead = await chrome.cookies.getAll({
+      url: cookieRequestUrl(dotSegment.data),
+      name: 'orphan',
+    });
+    expect(dotRead).toHaveLength(1);
+    expect(await deleteCookie(dotSegment.data)).toMatchObject({
+      success: true,
+      data: { removed: true },
+    });
+
+    const unicode = await saveCookie(draft({ name: 'cafe', path: '/café' }), HTTPS_CTX);
+    expect(unicode.success).toBe(true);
+    if (!unicode.success) return;
+    expect(unicode.data.path).toBe('/caf%C3%A9');
+    const unicodeRead = await chrome.cookies.getAll({
+      url: cookieRequestUrl(unicode.data),
+      name: 'cafe',
+    });
+    expect(unicodeRead).toHaveLength(1);
+    expect(await deleteCookie(unicode.data)).toMatchObject({
+      success: true,
+      data: { removed: true },
+    });
+  });
 });
 
 describe('cookie store preservation (was DEFECT 2: undo dropped storeId and wrote into store 0)', () => {

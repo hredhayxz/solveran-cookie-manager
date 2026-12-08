@@ -378,3 +378,46 @@ describe('cookieRequestUrl', () => {
     );
   });
 });
+
+describe('saveCookie-level enforcement (spec behaviors through the public API)', () => {
+  it('auto-upgrades an un-fixed SameSite=None draft to Secure on save', async () => {
+    // saveCookie must apply the fixes itself — the caller does not have to
+    // pre-run applyAutoFixes for the Secure upgrade to happen.
+    const result = await saveCookie(
+      draft({ name: 'none', value: 'v', sameSite: 'no_restriction', secure: false }),
+      HTTPS_CTX,
+    );
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.data.secure).toBe(true);
+    expect(result.data.sameSite).toBe('no_restriction');
+    const jar = await chrome.cookies.getAll({ url: 'https://example.com/', name: 'none' });
+    expect(jar[0]?.secure).toBe(true);
+  });
+
+  it('blocks an invalid __Host- draft and leaves the jar untouched', async () => {
+    const before = await chrome.cookies.getAll({ url: 'https://example.com/' });
+    const result = await saveCookie(
+      draft({ name: '__Host-bad', value: 'v', secure: false, path: '/app' }),
+      HTTPS_CTX,
+    );
+    expect(result.success).toBe(false);
+    expect(result.success || result.error).toMatch(/__Host-/);
+    const after = await chrome.cookies.getAll({ url: 'https://example.com/' });
+    expect(after).toHaveLength(before.length);
+  });
+
+  it('normalizes a millisecond expirationDate to seconds on save', async () => {
+    const ms = Date.now() * 1000 + 3_600_000_000; // far beyond the seconds range
+    const result = await saveCookie(
+      draft({ name: 'persist', value: 'v', session: false, expirationDate: ms }),
+      HTTPS_CTX,
+    );
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.data.session).toBe(false);
+    expect(result.data.expirationDate).toBe(Math.round(ms / 1000));
+    const jar = await chrome.cookies.getAll({ url: 'https://example.com/', name: 'persist' });
+    expect(jar[0]?.expirationDate).toBe(Math.round(ms / 1000));
+  });
+});

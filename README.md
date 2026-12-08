@@ -75,7 +75,7 @@ Run with `npm test` — **341 tests across 11 suites, all green** (also verified
 - `tabContext.test.ts` — URL classification boundaries (browser pages, `file:`, `data:`, IDN/punycode, loopback hosts, unparseable input)
 - `cookieService.crud.test.ts` — save/list/delete round-trips, host-only vs domain cookies, localhost port sharing, secure-over-HTTP invisibility, API-failure paths
 - `cookieService.validation.test.ts` — the full name/value/prefix/SameSite/expiration matrix incl. the combined 4096-byte name+value budget, ms↔s normalization, epoch edge cases
-- `cookieService.undo.test.ts` — snapshot → wipe → restore identity, 10 s TTL, single-slot replacement, expired-cookie skipping, partial-failure counting
+- `cookieService.undo.test.ts` — snapshot → wipe → restore identity, 5 s undo window, single-slot replacement, expired-cookie skipping, partial-failure counting
 - `qa-validation-matrix.test.ts` — hostile validation inputs: invisible/zero-width characters, case-variant prefixes, sub-second epoch boundaries, UTF-8 byte boundaries, pathological JSON previews
 - `qa-domain-protocol.test.ts` — domain/protocol attacks: IPv6 literals, userinfo URLs, IDN convergence (unicode ↔ punycode), trailing-dot canonicalization, multi-window ambiguity
 - `qa-undo-crash.test.ts` — undo/crash attacks: cross-store restore, partial API failures, TTL boundaries, 300-cookie scale, verification-read fault injection
@@ -87,7 +87,7 @@ Run with `npm test` — **341 tests across 11 suites, all green** (also verified
 - **Prefix rules**: `__Host-` requires Secure + `Path=/` + no Domain; `__Secure-` requires Secure — matched case-insensitively, exactly like Chromium. Violations are errors with machine-applicable fixes (`set secure=true`, `set path=/`, `clear domain`); the editor can apply them in one click.
 - **SameSite=None** (`no_restriction`) without Secure is auto-upgraded to `secure=true` with a visible warning.
 - **Expiration dates** are epoch seconds. Values above 10¹¹ are treated as milliseconds and normalized (`÷1000`) with a warning; past, zero, negative, and non-finite values are rejected. Floating-point seconds are accepted.
-- **Undo**: Clear-All snapshots the wiped cookies into a single-slot buffer with a 10-second TTL; restore re-creates cookies attribute-identically via the same `SetDetails` mapping as a normal save (including their cookie store), skipping already-expired ones.
+- **Undo**: Clear-All snapshots the wiped cookies into a single-slot buffer with a 5-second undo window; restore re-creates cookies attribute-identically via the same `SetDetails` mapping as a normal save (including their cookie store), skipping already-expired ones.
 - **Size budget**: Chrome counts name + value together (RFC 6265 §6.1) — the combined total is warned at over 4096 UTF-8 bytes.
 - **Domains are canonicalized**: user-typed domains are punycoded (IDN → `xn--…`), trailing dots are stripped (RFC 6265 §5.1.2), and host-only vs domain cookies are preserved on restore.
 - **Value previews**: one-click JSON pretty-print and URL-decode previews; malformed percent-encoding, JSON scalars, and non-JSON values return `null` instead of throwing.

@@ -10,8 +10,11 @@ import type {
 /**
  * The cookie core engine: listing, validation, saving, deletion, and the
  * undo snapshot buffer. Pure chrome.cookies orchestration — no DOM, no UI
- * state. Domain-lock enforcement is a UI-layer concern (milestone 5) and
- * deliberately lives outside this module.
+ * state. Two deliberate scope boundaries, both owned by the UI layer in a
+ * later milestone: Domain-lock enforcement (the lock gates the button that
+ * calls deleteAllForDomain), and non-default cookie stores — saves always
+ * target the default store ('0'); incognito support will extend
+ * TabContext/CookieDraft with the active tab's storeId.
  */
 
 /**
@@ -24,8 +27,8 @@ export const MAX_COOKIE_BYTES = 4096;
  * (1e11 seconds ≈ year 5138) and get normalized down to seconds.
  */
 const MS_EPOCH_THRESHOLD = 100_000_000_000;
-/** How long a Clear-All snapshot stays undoable. */
-export const UNDO_TTL_MS = 10_000;
+/** How long a Clear-All snapshot stays undoable (product spec: 5 seconds). */
+export const UNDO_TTL_MS = 5_000;
 
 const VALID_SAME_SITE: readonly ScmSameSite[] = ['no_restriction', 'lax', 'strict', 'unspecified'];
 
@@ -78,6 +81,17 @@ export function cookieRequestUrl(cookie: Pick<ScmCookie, 'domain' | 'path' | 'se
   const base = new URL(`${scheme}://${bareDomain(cookie.domain)}/`);
   base.pathname = cookie.path === '' ? '/' : cookie.path;
   return base.toString();
+}
+
+/**
+ * URL-parser canonicalization of a cookie path ('/a/../b' → '/b',
+ * '/café' → '/caf%C3%A9'). Storing the canonical form keeps the cookie
+ * reachable: a raw dot-segment or non-ASCII path would never path-match its
+ * own canonicalized request URL, making the cookie invisible/undeletable.
+ */
+function canonicalizePath(path: string): string {
+  if (path === '' || path === '/') return '/';
+  return new URL(`http://canonicalize.invalid${path}`).pathname;
 }
 
 export function cookieToScmCookie(c: chrome.cookies.Cookie): ScmCookie {
@@ -223,6 +237,18 @@ export function validateCookieDraft(
     if (/[?#]/.test(draft.path)) {
       errors.push('Cookie path must not contain "?" or "#".');
     }
+    // Dot-segments and non-ASCII characters are legal but the cookie is
+    // stored under the canonicalized path — say so up front.
+    if (
+      draft.path.startsWith('/') &&
+      !/\s/.test(draft.path) &&
+      !/[?#]/.test(draft.path)
+    ) {
+      const canonical = canonicalizePath(draft.path);
+      if (canonical !== draft.path) {
+        warnings.push(`Path will be canonicalized to "${canonical}".`);
+      }
+    }
   }
 
   // --- cookie prefix rules (case-insensitive, like Chromium)
@@ -236,7 +262,7 @@ export function validateCookieDraft(
       errors.push('__Host- cookies must have Path=/.');
       pushFix(AUTO_FIX_PATH);
     }
-    if (!draft.hostOnly && draft.domain !== '') {
+    if (draft.domain !== '') {
       errors.push('__Host- cookies must not specify a Domain (they are host-only).');
       pushFix(AUTO_FIX_DOMAIN);
     }
@@ -255,7 +281,9 @@ export function validateCookieDraft(
   // --- unrelated target domain (informational; the save proceeds)
   if (ctx.kind === 'ok' && !draft.hostOnly && draft.domain !== '') {
     const normalizedTarget = normalizeDomainInput(draft.domain);
-    if (normalizedTarget === null) {
+    // Null = unparseable; '' = input that only contained dots/whitespace —
+    // both would blow up inside the URL parser at save time, so block here.
+    if (normalizedTarget === null || normalizedTarget === '') {
       errors.push('Domain is not a valid hostname.');
     } else {
       const target = normalizedTarget;
@@ -314,7 +342,7 @@ export function applyAutoFixes(draft: CookieDraft): { draft: CookieDraft; applie
     fixed.path = '/';
     pushFix(AUTO_FIX_PATH);
   }
-  if (HOST_PREFIX.test(fixed.name) && !fixed.hostOnly && fixed.domain !== '') {
+  if (HOST_PREFIX.test(fixed.name) && fixed.domain !== '') {
     fixed.hostOnly = true;
     fixed.domain = '';
     pushFix(AUTO_FIX_DOMAIN);
@@ -380,7 +408,9 @@ export async function saveCookie(
     name: fixed.name,
     value: fixed.value,
     domain: normalizedDomain,
-    path: fixed.path === '' ? '/' : fixed.path,
+    // Store the canonicalized path so the cookie is always reachable through
+    // its own request URL ('/a/../b' → '/b', '/café' → '/caf%C3%A9').
+    path: canonicalizePath(fixed.path),
     expirationDate: fixed.session || fixed.expirationDate == null ? undefined : fixed.expirationDate,
     hostOnly,
     httpOnly: fixed.httpOnly,
