@@ -68,7 +68,7 @@ npm run icons        # regenerate brand icons
 
 ## Testing
 
-Run with `npm test` — **447 tests across 17 suites, all green** (also verified under `vitest --sequence.shuffle` for order independence). Suites:
+Run with `npm test` — **575 tests across 21 suites, all green** (also verified under `vitest --sequence.shuffle` for order independence). Suites:
 
 - `toolchain.test.ts` — manifest structure, permissions, CSP, icon pixel integrity (alpha/RGB decoded from the actual PNGs), zero-flash theme boot, design tokens
 - `build-config.test.ts` — multi-entry Vite configuration (node realm)
@@ -87,6 +87,10 @@ Run with `npm test` — **447 tests across 17 suites, all green** (also verified
 - `importExport.header.test.ts` — request-header pairs and attributes (Secure/HttpOnly/SameSite/Domain/Path/Expires/Max-Age)
 - `importExport.import.test.ts` — end-to-end import: expired rejection, SameSite auto-upgrade, ms normalization, partial batches
 - `importExport.roundtrip.test.ts` — byte-identical `export → import → export` cycles for JSON and Netscape, pair-preserving header cycles
+- `qa-ie-json-attacks.test.ts` — JSON adversarial: prototype pollution, wrong-typed fields, epoch thresholds, duplicate keys, url/domain derivation edges
+- `qa-ie-netscape-header-attacks.test.ts` — Netscape/header adversarial: CRLF tricks, field-count attacks, numeric overflow, attribute binding, multi-line pastes
+- `qa-ie-reviewer-audit.test.ts` — reviewer audit: single ms-normalization contract, fractional-epoch export flooring, path-canonicalization guarantees
+- `qa-ie-roundtrip-crash.test.ts` — export/import corruption paths: domain-unassigned cookies, control characters, 1000-cookie batches, detection cliffs
 
 ### Cookie engine semantics
 
@@ -107,7 +111,16 @@ All three formats are parsed locally with format **auto-detection** (JSON that f
 - **Netscape** — the classic `# Netscape HTTP Cookie File` format, with or without the header. Tab- or space-separated 7-column rows, `#HttpOnly_` prefixes honored, `0`/`*` expirations become session cookies. Errors are reported per line with the 1-based line number; values may contain spaces.
 - **Header** — request-header strings (`k=v; k2=v2`, optional `Cookie:` prefix) with `Secure`, `HttpOnly`, `SameSite=…`, `Domain=…`, `Path=…`, `Expires=…`, and `Max-Age=…` attributes applied to the preceding pair. Exports intentionally omit attributes (a Cookie request header cannot carry them); header imports without a `Domain` produce host-only cookies that the UI assigns to the active site.
 
-**Partial-batch semantics**: every item is validated through the engine independently — valid items import even when others fail, and each problem is reported with its original item index (and line number for Netscape). **Expired cookies are rejected** with a per-item error rather than imported. Exports are deterministic (sorted by domain, path, name) and round-trip byte-identically through JSON and Netscape; the Netscape format cannot carry `sameSite`, so that one attribute converges to `unspecified`.
+**Partial-batch semantics**: every item is validated through the engine independently — valid items import even when others fail, and each problem is reported with its original item index (and line number for Netscape). **Expired cookies are rejected** with a per-item error rather than imported. Exports are deterministic (sorted by domain, then path, then name, with site-unassigned `domain: ''` rows last) and round-trip byte-identically through JSON and Netscape.
+
+**Epoch normalization happens exactly once**: parsers emit raw values, and the engine's `>10¹¹` heuristic performs the single millisecond→second normalization on import.
+
+**Format caveats** (format-inherent, documented rather than hidden):
+
+- **Netscape** cannot carry `sameSite` (re-exports converge to `unspecified`), drops leading/trailing value whitespace padding, and cannot represent tab/newline/CR in a value — the exporter percent-encodes exactly those three bytes (`%09`/`%0A`/`%0D`) and the importer does **not** decode them. Fractional epoch seconds are floored on export.
+- **Header** import/export trims value whitespace; a `;` inside a value splits pairs (the engine warns on such values at save time); `sameSite` is not representable (re-exports use `unspecified`). `=`-form attribute spellings (`Path=`, `Domain=`, …) bind to the **preceding** pair — a cookie literally named `domain` only parses as the first segment.
+- **Site-unassigned cookies** (header imports without a `Domain`, `domain: ''`) must get their domain assigned before export is useful: their rows re-import as per-item errors ("Domain is required."), never silent loss — and they sort last so they cannot poison format detection for the rest of a file.
+- **Error indices** in import batches are 0-based item indices; Netscape errors additionally carry the 1-based `line` number.
 
 ## Privacy
 
