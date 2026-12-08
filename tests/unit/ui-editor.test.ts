@@ -1,14 +1,21 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   datetimeInputToEpoch,
   epochToDatetimeInput,
   renderEditorCard,
   type EditorCallbacks,
+  clearEditorDraft,
 } from '../../src/popup/editor';
 import { resolveTabUrl } from '../../src/services/tabContext';
 import type { CookieDraft, ScmCookie } from '../../src/services/types';
 
 const OK_CTX = resolveTabUrl('https://example.com/');
+
+// Draft-cache isolation: renderEditorCard persists in-progress forms keyed by
+// cookie identity, which collides across tests using the same seed shape.
+beforeEach(() => {
+  clearEditorDraft();
+});
 
 function cookie(overrides: Partial<ScmCookie> = {}): ScmCookie {
   return {

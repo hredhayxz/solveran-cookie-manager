@@ -2,6 +2,7 @@ import { describe, expect, it, vi, afterEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { boot } from '../../src/popup/main';
+import { clearEditorDraft } from '../../src/popup/editor';
 import { installChromeMock, type ChromeMockHandle } from '../mocks/chrome';
 
 /**
@@ -44,6 +45,7 @@ function expandedKeyOf(row: HTMLButtonElement | undefined): string | null {
 
 afterEach(() => {
   vi.useRealTimers();
+  clearEditorDraft();
   rootEl.className = '';
   delete rootEl.dataset.themeMode;
 });
