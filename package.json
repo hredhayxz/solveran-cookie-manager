@@ -1,7 +1,7 @@
 {
   "name": "solveran-cookie-manager",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.0.1",
   "description": "Privacy-first Manifest V3 cookie manager: inspect, edit, import, and export cookies. 100% offline.",
   "type": "module",
   "license": "MIT",

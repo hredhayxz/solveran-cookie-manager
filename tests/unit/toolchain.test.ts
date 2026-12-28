@@ -63,7 +63,7 @@ describe('Manifest V3 skeleton', () => {
   it('is a valid MV3 manifest with the exact minimal permission set', () => {
     expect(manifest.manifest_version).toBe(3);
     expect(manifest.name).toBe('Solveran Cookie Manager');
-    expect(manifest.version).toBe('0.1.0');
+    expect(manifest.version).toBe('0.0.1');
     expect(manifest.permissions).toHaveLength(4);
     expect(manifest.permissions).toEqual(
       expect.arrayContaining(['cookies', 'activeTab', 'tabs', 'storage']),

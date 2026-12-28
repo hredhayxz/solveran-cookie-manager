@@ -40,20 +40,22 @@
 
 ## Installation
 
-Requires any Chromium-based browser **version 116 or newer** (Google Chrome, Microsoft Edge, Brave, Arc, Opera, Vivaldi).
+Requires any Chromium-based browser **version 116 or newer** (Google Chrome, Brave, Microsoft Edge, Arc, Opera, Vivaldi) or **Mozilla Firefox**.
 
 ### Option 1: Install from GitHub Releases (Recommended)
 
-1. Download the latest `solveran-cookie-manager-vX.Y.Z.zip` (and optionally `SHA256SUMS.txt`) from the [Releases](https://github.com/hredhayxz/solveran-cookie-manager/releases) page.
+1. Download the latest `solveran-cookie-manager-v0.0.1.zip` (and optionally `SHA256SUMS.txt`) from the [Releases](https://github.com/hredhayxz/solveran-cookie-manager/releases) page.
 2. *(Optional)* Verify the download integrity:
    ```bash
    shasum -a 256 -c SHA256SUMS.txt
    ```
 3. Unzip the archive to a permanent folder on your machine.
-4. Load the unpacked folder in your browser:
+4. Load the extension in your browser:
    - **Google Chrome:** Open `chrome://extensions` → enable **Developer mode** (top-right) → click **Load unpacked** → select the unzipped folder.
-   - **Microsoft Edge:** Open `edge://extensions` → enable **Developer mode** (left sidebar) → click **Load unpacked** → select the unzipped folder.
    - **Brave:** Open `brave://extensions` → enable **Developer mode** (top-right) → click **Load unpacked** → select the unzipped folder.
+   - **Microsoft Edge:** Open `edge://extensions` → enable **Developer mode** (left sidebar) → click **Load unpacked** → select the unzipped folder.
+   - **Opera / Vivaldi / Arc / other Chromium browsers:** Open your extensions page (`opera://extensions`, `vivaldi://extensions`, or `arc://extensions`) → enable **Developer mode** → click **Load unpacked** → select the unzipped folder.
+   - **Mozilla Firefox:** Open `about:debugging#/runtime/this-firefox` → click **Load Temporary Add-on...** → select `manifest.json` inside the unzipped folder. *(Note: Temporary add-ons remain loaded until Firefox restarts; Chromium browsers persist unpacked installs permanently.)*
 5. Pin **Solveran Cookie Manager** to your browser toolbar from the Extensions (puzzle piece) menu.
 
 ### Option 2: Build from Source
@@ -203,10 +205,10 @@ Run `npm test` — **865 tests across 38 suites, 100% passing** (also verified o
 1. Update `"version"` in both `package.json` and `public/manifest.json` so they match.
 2. Tag and push to trigger `.github/workflows/release.yml`:
    ```bash
-   git tag v0.1.0
-   git push origin v0.1.0
+   git tag v0.0.1
+   git push origin v0.0.1
    ```
-   GitHub Actions builds, runs the full + shuffled test suites, verifies tag/manifest/package version parity, and publishes a GitHub Release with `solveran-cookie-manager-v0.1.0.zip` and `SHA256SUMS.txt`.
+   GitHub Actions builds, runs the full + shuffled test suites, verifies tag/manifest/package version parity, and publishes a GitHub Release with `solveran-cookie-manager-v0.0.1.zip` and `SHA256SUMS.txt`.
 
 ---
 
